@@ -1,0 +1,384 @@
+/*
+  run.bx: runs a command line: the commands every program has, the hooks, the
+  command, and what a failure says and which exit code it gives.
+*/
+
+import cli.{App, Call, Cmd, Opt, Values}
+import complete
+import fields
+import help
+import parse
+import process
+import term
+import words.{say}
+
+// ================================================================ the commands every program has
+
+// The program with what every program has: help, version, completion, and the
+// groups nobody declared.
+fn ready(app: App) -> App {
+  var a = app
+  a.is_ready = true
+  a.cmds = with_groups(app.cmds)
+
+  if a.cmds.len() > 0 {
+    if a.help_command and not has_command(a.cmds, "help") {
+      a.cmds.push(help_command(app))
+    }
+    if a.completion_name != "" and not has_command(a.cmds, a.completion_name) {
+      a.cmds.push(completion_command(app))
+    }
+  }
+  if not a.in_order {
+    a.cmds.sort_by(fn(c) => c.name)
+  }
+
+  for i in 0..a.cmds.len() {
+    a.cmds[i] = with_yes(app, a.cmds[i])
+  }
+  a.start = with_yes(app, a.start)
+
+  a.start.added.push(
+    Opt(
+      name: parse.HELP,
+      long: "help",
+      short: "h",
+      kind: "Bool",
+      about: say(a.texts, "Shows this help", {}),
+      everywhere: true,
+    ),
+  )
+  if a.number != "" {
+    a.start.added.push(
+      Opt(
+        name: parse.VERSION,
+        long: "version",
+        short: "V",
+        kind: "Bool",
+        about: say(a.texts, "Shows the version", {}),
+      ),
+    )
+  }
+  a
+}
+
+// A command that asks first gets `--yes`, for whoever can't answer.
+private fn with_yes(app: App, c: Cmd) -> Cmd {
+  if c.confirm == "" {
+    return c
+  }
+  var out = c
+  out.yes = [
+    Opt(
+      name: parse.YES,
+      long: app.yes_long,
+      short: app.yes_short,
+      kind: "Bool",
+      about: say(app.texts, "Goes on without asking", {}),
+    ),
+  ]
+  out
+}
+
+// The name of the command above "orders list": "orders".
+fn above(name: String) -> String {
+  var end = name.len()
+  while end > 0 and name.byte(end - 1) != 32 {
+    end -= 1
+  }
+  end == 0 ? "" : name.slice(0, end - 1)
+}
+
+private fn has_command(list: List[Cmd], name: String) -> Bool {
+  for c in list {
+    if c.name == name {
+      return true
+    }
+  }
+  false
+}
+
+// The commands, and before the first one below it, each group that wasn't
+// declared: "orders list" needs "orders".
+private fn with_groups(list: List[Cmd]) -> List[Cmd] {
+  var known: Map[String, Bool] = {}
+  for c in list {
+    known[c.name] = true
+  }
+  var out: List[Cmd] = []
+  for c in list {
+    var missing: List[String] = []
+    var up = above(c.name)
+    while up != "" {
+      if not known.has(up) {
+        missing.push(up)
+        known[up] = true
+      }
+      up = above(up)
+    }
+    missing.reverse()
+    for m in missing {
+      out.push(Cmd(m))
+    }
+    out.push(c)
+  }
+  out
+}
+
+private fn help_command(app: App) -> Cmd {
+  cli.command("help")
+    .about(say(app.texts, "Shows a command's help", {}))
+    .argument(
+      cli.argument("command").list().help(say(app.texts, "The command to explain", {})),
+    )
+    .run(fn(v) -> ! {
+    let a = app.ready()
+    let path = a.path_of(v.list("command").join(" "))
+    term.write(term.OUT, help.page(a, path, true, a.wide(), a.painted(term.OUT)))
+  })
+}
+
+private fn completion_command(app: App) -> Cmd {
+  let name = app.completion_name
+  cli.command(name)
+    .about(say(app.texts, "Writes the script that completes commands with the Tab key", {}))
+    .argument(
+      cli.argument("shell").one_of(["bash", "zsh", "fish"]).must().help(
+        say(app.texts, "The shell to write it for", {}),
+      ),
+    )
+    .example("echo 'eval \"$({app.name} {name} zsh)\"' >> ~/.zshrc")
+    .example("echo 'eval \"$({app.name} {name} bash)\"' >> ~/.bashrc")
+    .example("{app.name} {name} fish > ~/.config/fish/completions/{app.name}.fish")
+    .run(fn(v) -> ! {
+    let text = complete.script(app.name, v.text("shell") ?? "")
+    term.write(term.OUT, text)
+  })
+}
+
+// ================================================================ one command line
+
+fn play(app: App, args: List[String]) -> Int {
+  if (args.first() ?? "") == complete.WORD {
+    term.write(term.OUT, complete.answer(app, args.slice(1, args.len())))
+    return 0
+  }
+
+  term.keep_painted(app.painted(term.OUT), app.painted(term.ERR), app.colors_of)
+  var r = parse.reader(app)
+  r.read(args)
+
+  if r.help {
+    // `-h` is the short page, `--help` the whole one.
+    show_help(app, r.path, args.contains("--help"))
+    return 0
+  }
+  if r.version {
+    term.write(term.OUT, "{app.name} {app.number}")
+    return 0
+  }
+  if r.wrong.len() > 0 {
+    say_wrong(app, r, args)
+    return app.wrong_code
+  }
+  if r.is_foreign {
+    for act in app.other {
+      let done: ! = act(r.foreign)
+      return settle(app, r, args, done)
+    }
+  }
+  if r.is_group() {
+    show_help(app, r.path, false)
+    return 0
+  }
+
+  warn_deprecated(app, r)
+  match agreed(app, r) {
+    some(code) -> code
+    none -> {
+      keep_values(r)
+      run_steps(app, r, args)
+    }
+  }
+}
+
+// Asks the command's question. None to go on, or the exit code to stop with.
+private fn agreed(app: App, r: parse.Reader) -> Int? {
+  let c = r.cmd()
+  if c.confirm == "" or r.values().on(parse.YES) {
+    return none
+  }
+
+  if not app.can_ask() {
+    let key = ":command asks before it goes on, and nobody can answer here"
+    let text = say(app.texts, key, {"command": help.full_name(app, c)})
+    complain(app, "error", text, app.colors_of.error)
+    let how = say(app.texts, "to go on without the question, add :option", {"option": "--" + app.yes_long})
+    complain(app, "help", how, app.colors_of.info)
+    return app.wrong_code
+  }
+
+  var shown: Map[String, String] = {}
+  for i in r.live {
+    let o = r.opts[i]
+    shown[o.name] = o.secret ? "***" : term.clean(r.found[i].texts.join(", "))
+  }
+  let question = say(app.texts, c.confirm, shown)
+  let line = term.ask("{question} {say(app.texts, "[y/N]", {})} ", false) ?? ""
+  if say(app.texts, "y yes", {}).split(" ").contains(line.trim().lower()) {
+    return none
+  }
+  term.write(term.ERR, say(app.texts, "stopped: nothing was done", {}))
+  app.no_code
+}
+
+private fn complain(app: App, what: String, text: String, code: String) {
+  term.write(term.ERR, help.message(app, what, text, code, app.painted(term.ERR)))
+}
+
+// The hooks of every command on the way, from the top, then the command,
+// then the hooks for after, from the bottom.
+private fn run_steps(app: App, r: parse.Reader, args: List[String]) -> Int {
+  let c = r.cmd()
+  let v = r.values()
+  let call = Call(c.name, args, v)
+  let done: ! = act_on(r.path, call, c.act[0], v)
+  var code = settle(app, r, args, done)
+
+  var up = r.path
+  up.reverse()
+  for one in up {
+    for step in one.finally {
+      let after: ! = step(call, code)
+      let own = settle(app, r, args, after)
+      if code == 0 {
+        code = own
+      }
+    }
+  }
+  code
+}
+
+private fn act_on(path: List[Cmd], call: Call, act: fn(Values) -> !, v: Values) -> ! {
+  for one in path {
+    for step in one.first {
+      step(call)
+    }
+  }
+  act(v)
+}
+
+// Says what failed, if something did, and gives the exit code.
+private fn settle(app: App, r: parse.Reader, args: List[String], done: !) -> Int {
+  match done {
+    ok -> 0
+    err(e) -> fail_with(app, r, args, e)
+  }
+}
+
+private fn fail_with(app: App, from: parse.Reader, args: List[String], e: Error) -> Int {
+  match e.fields[fields.SHOW_HELP] {
+    some(_) -> {
+      show_help(app, from.path, false)
+      return 0
+    }
+    none -> {}
+  }
+
+  // `cli.refuse("city", "...")`: said like any other wrong value.
+  match e.fields[cli.REFUSED] {
+    some(name) -> {
+      var r = from
+      r.refused(name, e.message)
+      say_wrong(app, r, args)
+      return app.wrong_code
+    }
+    none -> {}
+  }
+
+  let paint = app.painted(term.ERR)
+  if e.message != "" {
+    let text = help.message(app, "error", e.message, app.colors_of.error, paint)
+    term.write(term.ERR, text)
+  }
+  match e.fields[cli.EXIT] {
+    some(code) -> return code.to_int() ?? 1
+    none -> {}
+  }
+  for name in e.fields.keys() {
+    term.write(term.ERR, "  {name}: {e.fields[name] ?? ""}")
+  }
+  let kind = match e.kind {
+    NotFound -> "NotFound"
+    Invalid -> "Invalid"
+    Unauthorized -> "Unauthorized"
+    Forbidden -> "Forbidden"
+    Conflict -> "Conflict"
+    Unavailable -> "Unavailable"
+    Failed -> "Failed"
+  }
+  app.codes[kind] ?? KIND_CODES[kind] ?? 1
+}
+
+// The codes BinX itself ends with when `main` fails.
+let KIND_CODES: Map[String, Int] = {
+  "NotFound": 66,
+  "Invalid": 65,
+  "Unauthorized": 77,
+  "Forbidden": 77,
+  "Conflict": 75,
+  "Unavailable": 69,
+}
+
+private fn show_help(app: App, path: List[Cmd], whole: Bool) {
+  term.write(term.OUT, help.page(app, path, whole, app.wide(), app.painted(term.OUT)))
+}
+
+private fn say_wrong(app: App, r: parse.Reader, args: List[String]) {
+  term.write(term.ERR, help.trouble(app, r, args, app.wide(), app.painted(term.ERR)))
+}
+
+private fn warn_deprecated(app: App, r: parse.Reader) {
+  for c in r.path {
+    if c.deprecated != "" {
+      say_deprecated(app, c.name, c.deprecated)
+    }
+  }
+  for i in r.live {
+    let o = r.opts[i]
+    if o.deprecated != "" and r.found[i].source == "typed" {
+      say_deprecated(app, o.label(), o.deprecated)
+    }
+  }
+}
+
+private fn say_deprecated(app: App, name: String, instead: String) {
+  let text = say(
+    app.texts,
+    ":option is deprecated: :instead",
+    { "option": name, "instead": instead },
+  )
+  let paint = app.painted(term.ERR)
+  term.write(term.ERR, help.message(app, "warning", text, app.colors_of.warning, paint))
+}
+
+// Keeps the values where `Type.given()` and `cli.source` find them, also in
+// the processes the command starts.
+private fn keep_values(r: parse.Reader) {
+  let v = r.values()
+  var owners: Map[String, Bool] = {}
+  var sources: List[String] = []
+  for i in 0..r.opts.len() {
+    let o = r.opts[i]
+    for owner in [o.owner, o.origin] {
+      if owner != "" {
+        owners[owner] = true
+      }
+    }
+    sources.push("{o.name}={r.found[i].source}")
+  }
+  for owner in owners.keys() {
+    process.put("cli.given.{owner}", v.json_of(owner))
+  }
+  process.put(cli.SOURCES, sources.join("\n"))
+}

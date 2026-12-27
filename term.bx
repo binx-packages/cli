@@ -1,0 +1,388 @@
+/*
+  term.bx: writing. Where a line goes (the terminal, or a test that collects
+  it), whether it has colors, how wide a text is on the screen, and cutting
+  it into lines.
+*/
+
+import cli.{Style}
+import env
+import io
+import math
+import process
+
+// ================================================================ where lines go
+
+let OUT = 1
+let ERR = 2
+
+// The names of the values that follow a command into the processes it starts.
+let CAPTURE = "cli.capture"
+let PAINTED = "cli.painted"
+
+// Writes a line on the output (OUT) or the error output (ERR).
+fn write(to: Int, line: String) {
+  match process.get(CAPTURE) {
+    some(id) -> {
+      let held: Channel[String] = channel_named("{id}.{to}")
+      held.send(line + "\n")
+    }
+    none -> if to == OUT {
+      print(line)
+    } else {
+      io.print_error(line)
+    }
+  }
+}
+
+// Asks on the error output, so the answer to `shop ... > file` isn't in the
+// file, and gives the line typed; none when the input has ended. What's typed
+// for a secret isn't shown.
+fn ask(question: String, secret: Bool) -> String? {
+  match process.get(CAPTURE) {
+    some(id) -> {
+      let held: Channel[String] = channel_named("{id}.{ERR}")
+      held.send(question + "\n")
+    }
+    none -> io.write_error(question)
+  }
+  let answer: String! = secret ? io.ask_secret("") : io.ask("")
+  match answer {
+    ok(text) -> text
+    err(_) -> none
+  }
+}
+
+// Is somebody there to answer? In a test, only with App.answers.
+fn can_answer() -> Bool {
+  (process.get(CAPTURE) ?? "") == "" and io.input_is_terminal()
+}
+
+// `text` without the line break at its end.
+private fn without_end(text: String) -> String {
+  for end in ["\r\n", "\n"] {
+    if text.ends_with(end) {
+      return text.slice(0, text.len() - end.len())
+    }
+  }
+  text
+}
+
+/*
+  Everything on the input, at most `most` bytes of it: a value written `-`.
+  The line break at its end isn't part of the value.
+*/
+fn read_input(most: Int) -> String! {
+  var all: List[Byte] = []
+  while all.len() <= most {
+    match io.read_bytes(65_536)? {
+      some(block) -> all.append(block)
+      none -> break
+    }
+  }
+  if all.len() > most {
+    return Invalid("long")
+  }
+  match all.to_bytes().to_string() {
+    some(text) -> without_end(text)
+    none -> Invalid("text")
+  }
+}
+
+// Collects what's written from here on, by this process and those it starts.
+fn start_capture() -> String {
+  let id = "{CAPTURE}.{math.random_int(0, 9_000_000_000_000_000_000)}"
+  process.put(CAPTURE, id)
+  id
+}
+
+// Later lines go where they went before.
+fn end_capture() {
+  process.remove(CAPTURE)
+}
+
+// What was written since `start_capture`, on one output.
+fn captured(id: String, to: Int) -> String {
+  let held: Channel[String] = channel_named("{id}.{to}")
+  held.close()
+  var parts: List[String] = []
+  for text in held {
+    parts.push(text)
+  }
+  parts.join("")
+}
+
+// ================================================================ colors
+
+// `text` between a color's code and the one that ends it.
+fn paint(text: String, code: String, on: Bool) -> String {
+  if not on or code == "" or text == "" {
+    return text
+  }
+  "{escape()}[{code}m{text}{escape()}[0m"
+}
+
+private fn escape() -> String {
+  String.from_bytes([27]) ?? ""
+}
+
+/*
+  Should this output have colors? `choice` is the program's setting. For
+  "auto": never with NO_COLOR (https://no-color.org) or TERM=dumb, always with
+  FORCE_COLOR or CLICOLOR_FORCE (for a log that shows colors), else only on a
+  terminal.
+*/
+fn wants_color(choice: String, vars: Map[String, String], to: Int) -> Bool {
+  if choice != "auto" {
+    return choice == "always"
+  }
+  if (variable(vars, "NO_COLOR") ?? "") != "" or (variable(vars, "TERM") ?? "") == "dumb" {
+    return false
+  }
+  for name in ["FORCE_COLOR", "CLICOLOR_FORCE"] {
+    let v = variable(vars, name) ?? "0"
+    if v != "" and v != "0" {
+      return true
+    }
+  }
+  match process.get(CAPTURE) {
+    some(_) -> false
+    none -> to == OUT ? io.output_is_terminal() : io.errors_are_terminal()
+  }
+}
+
+// What a command's own lines look like: decided once, when it starts.
+fn keep_painted(out: Bool, err: Bool, style: Style) {
+  process.put(PAINTED, "{out},{err},{style.info},{style.warning},{style.error}")
+}
+
+// `text` in the program's color for "info", "warning" or "error".
+fn in_color(text: String, what: String, to: Int) -> String {
+  let kept = (process.get(PAINTED) ?? "").split(",")
+  if kept.len() < 5 {
+    return text
+  }
+  let code = match what {
+    "info" -> kept[2]
+    "warning" -> kept[3]
+    _ -> kept[4]
+  }
+  paint(text, code, kept[to - 1] == "true")
+}
+
+// A variable of the environment, or of the ones given to a test.
+fn variable(vars: Map[String, String], name: String) -> String? {
+  match vars[name] {
+    some(v) -> v
+    none -> env.get(name)
+  }
+}
+
+// ================================================================ width
+
+/*
+  How many columns a page may take: the program's setting, or COLUMNS, or the
+  terminal's own width, or 80; and never more than `most`, as long lines are
+  hard to read.
+*/
+fn width(set: Int, most: Int, vars: Map[String, String]) -> Int {
+  if set > 0 {
+    return set
+  }
+  var n = (variable(vars, "COLUMNS") ?? "").to_int() ?? 0
+  if n <= 0 {
+    let window = io.terminal_size() ?? io.Size(columns: 0, rows: 0)
+    n = window.columns
+  }
+  if n <= 0 {
+    n = 80
+  }
+  most > 0 and n > most ? most : n
+}
+
+// The columns `text` takes on the screen: 2 for a Chinese character or an
+// emoji, 0 for an accent that goes on the letter before it.
+fn columns(text: String) -> Int {
+  var n = 0
+  var i = 0
+  while i < text.len() {
+    let size = char_size(text, i)
+    n += char_columns(code_at(text, i, size))
+    i += size
+  }
+  n
+}
+
+// How many bytes the character at byte `i` has: the first, and those that
+// can't start one. BinX never cuts a text between them.
+fn char_size(text: String, i: Int) -> Int {
+  var size = 1
+  while i + size < text.len() and text.byte(i + size) & 0xC0 == 0x80 {
+    size += 1
+  }
+  size
+}
+
+// Which character it is, or -1: arguments can hold bytes that aren't text, as
+// a file's name from an old system.
+private fn code_at(text: String, i: Int, size: Int) -> Int {
+  let b = text.byte(i)
+  let wanted = if b < 0x80 {
+    1
+  } else if b >= 0xC2 and b < 0xE0 {
+    2
+  } else if b >= 0xE0 and b < 0xF0 {
+    3
+  } else if b >= 0xF0 and b < 0xF5 {
+    4
+  } else {
+    0
+  }
+  if size != wanted {
+    return -1
+  }
+  if size == 1 {
+    return b
+  }
+  var code = b & (0x7F >> size)
+  for k in 1..size {
+    code = (code << 6) | (text.byte(i + k) & 0x3F)
+  }
+  code
+}
+
+// First and last code of what takes no column, and of what takes two.
+let NARROW = [0x300, 0x36F, 0x200B, 0x200F, 0x20D0, 0x20FF, 0xFE00, 0xFE0F, 0xFE20, 0xFE2F]
+let WIDE = [
+  0x1100, 0x115F, 0x2E80, 0x303E, 0x3041, 0xA4CF, 0xAC00, 0xD7A3, 0xF900, 0xFAFF, 0xFE30, 0xFE6F,
+  0xFF00, 0xFF60, 0xFFE0, 0xFFE6, 0x1F300, 0x1F64F, 0x1F680, 0x1F6FF, 0x1F900, 0x1F9FF, 0x20000,
+  0x3FFFD,
+]
+
+private fn char_columns(code: Int) -> Int {
+  if code < 0x300 {
+    return 1
+  }
+  if within(code, NARROW) {
+    return 0
+  }
+  within(code, WIDE) ? 2 : 1
+}
+
+private fn within(code: Int, pairs: List[Int]) -> Bool {
+  var i = 0
+  while i < pairs.len() {
+    if code >= pairs[i] and code <= pairs[i + 1] {
+      return true
+    }
+    i += 2
+  }
+  false
+}
+
+// The part of `text` from column `start`, at most `n` columns of it. Accents
+// take no column, so a letter with thousands of them ends it too.
+fn cut(text: String, start: Int, n: Int) -> String {
+  var from = 0
+  var at = 0
+  var i = 0
+  while i < text.len() and at < start + n and i - from < n * 8 + start * 4 {
+    let size = char_size(text, i)
+    at += char_columns(code_at(text, i, size))
+    i += size
+    if at <= start {
+      from = i
+    }
+  }
+  text.slice(from, i)
+}
+
+// `text` followed by spaces, to take `n` columns.
+fn pad(text: String, n: Int) -> String {
+  text + " ".repeat(n - columns(text))
+}
+
+/*
+  Cuts `text` into lines of at most `most` columns, between words. A line
+  break in it stays one; a line that starts with a space is kept as it is (an
+  example, a small table). A word longer than a line has a line of its own.
+*/
+fn wrap(text: String, most: Int) -> List[String] {
+  var out: List[String] = []
+  for line in text.split("\n") {
+    if line.starts_with(" ") or columns(line) <= most {
+      out.push(line)
+      continue
+    }
+    var words: List[String] = []
+    var used = 0
+    for word in line.split(" ") {
+      let size = columns(word)
+      if words.len() > 0 and used + 1 + size > most {
+        out.push(words.join(" "))
+        words = []
+        used = 0
+      }
+      used += size + (words.len() > 0 ? 1 : 0)
+      words.push(word)
+    }
+    out.push(words.join(" "))
+  }
+  out
+}
+
+// ================================================================ text from outside
+
+/*
+  `text` safe to show: somebody else's argument could hold codes that move the
+  cursor or hide a line. They're written out instead: \x1b. So are the marks
+  that turn the direction of text around.
+*/
+fn clean(text: String) -> String {
+  var parts: List[String] = []
+  var from = 0
+  var i = 0
+  while i < text.len() {
+    let size = char_size(text, i)
+    let code = code_at(text, i, size)
+    let shown = match code {
+      -1 -> hex_bytes(text, i, size)
+      9 -> "\\t"
+      10 -> "\\n"
+      13 -> "\\r"
+      _ -> if code < 32 or (code >= 127 and code < 160) {
+        "\\x{hex(code)}"
+      } else if within(code, TURNS) {
+        "\\u{hex(code >> 8)}{hex(code & 255)}"
+      } else {
+        ""
+      }
+    }
+    if shown != "" {
+      parts.push(text.slice(from, i))
+      parts.push(shown)
+      from = i + size
+    }
+    i += size
+  }
+  if from == 0 {
+    return text
+  }
+  parts.push(text.slice(from, text.len()))
+  parts.join("")
+}
+
+// The marks that change the direction of text.
+let TURNS = [0x200E, 0x200F, 0x202A, 0x202E, 0x2066, 0x2069]
+
+private fn hex_bytes(text: String, i: Int, size: Int) -> String {
+  var out: List[String] = []
+  for k in i..i + size {
+    out.push("\\x" + hex(text.byte(k)))
+  }
+  out.join("")
+}
+
+private fn hex(n: Int) -> String {
+  let digits = "0123456789abcdef"
+  digits.slice(n / 16, n / 16 + 1) + digits.slice(n % 16, n % 16 + 1)
+}

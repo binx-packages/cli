@@ -1,0 +1,109 @@
+/*
+  words.bx: every text the package says by itself, in English, and in French.
+  A program can change any of them, or give a whole language: App.words().
+*/
+
+/*
+  The text for `key`, with `:name` replaced by its value, as Laravel's
+  `__('...', [...])` does. The values are never read again, so a `:name`
+  somebody typed stays as it is.
+*/
+fn say(words: Map[String, String], key: String, values: Map[String, String]) -> String {
+  let text = words[key] ?? key
+  let parts = text.split(":")
+  var out = [parts[0]]
+  for i in 1..parts.len() {
+    let part = parts[i]
+    var end = 0
+    while end < part.len() and part.byte(end) >= 97 and part.byte(end) <= 122 {
+      end += 1
+    }
+    match values[part.slice(0, end)] {
+      some(v) -> out.push(v + part.slice(end, part.len()))
+      none -> out.push(":" + part)
+    }
+  }
+  out.join("")
+}
+
+// Every text, in French. The keys are the English ones.
+let FRENCH: Map[String, String] = {
+  "Usage": "Utilisation",
+  "Commands": "Commandes",
+  "Arguments": "Arguments",
+  "Options": "Options",
+  "Options for every command": "Options de toutes les commandes",
+  "Examples": "Exemples",
+  "Name": "Nom",
+  "Description": "Description",
+  "See also": "Voir aussi",
+  "options": "options",
+  "command": "commande",
+  "error": "erreur",
+  "warning": "attention",
+  "help": "aide",
+  "default: :value": "par défaut : :value",
+  "variable: :name": "variable : :name",
+  "one of: :choices": "au choix : :choices",
+  "required": "obligatoire",
+  "can be repeated": "peut se répéter",
+  "also: :names": "aussi : :names",
+  "deprecated: :instead": "obsolète : :instead",
+  "Shows this help": "Affiche cette aide",
+  "Shows the version": "Affiche la version",
+  "Shows a command's help": "Affiche l'aide d'une commande",
+  "Writes the script that completes commands with the Tab key": "Écrit le script qui complète les commandes avec la touche Tab",
+  "The shell to write it for": "Le shell pour lequel l'écrire",
+  "The command to explain": "La commande à expliquer",
+  "`:command` tells more about one": "`:command` en dit plus sur l'une d'elles",
+  "`:command` tells more": "`:command` en dit plus",
+  "`:command` lists the commands": "`:command` donne la liste des commandes",
+  "`:command` lists the options": "`:command` donne la liste des options",
+  "a whole number": "un nombre entier",
+  "a number": "un nombre",
+  "a date, like :example": "une date, comme :example",
+  "a length of time, like :example": "une durée, comme :example",
+  "a size, like :example": "une taille, comme :example",
+  "true or false": "true ou false",
+  "a name and a value, like :example": "un nom et une valeur, comme :example",
+  "a value": "une valeur",
+  ":what from :min to :max": ":what de :min à :max",
+  ":what from :min up": ":what à partir de :min",
+  ":what up to :max": ":what jusqu'à :max",
+  ":option takes :what, not :value": ":option prend :what, pas :value",
+  ":option takes :what": ":option prend :what",
+  ":variable (for :option) takes :what, not :value": ":variable (pour :option) prend :what, pas :value",
+  ":variable (for :option) takes :what": ":variable (pour :option) prend :what",
+  ":option needs :what after it": "il faut :what après :option",
+  ":option is a switch: it takes no value": ":option est un interrupteur : il ne prend pas de valeur",
+  ":option is there twice": ":option est là deux fois",
+  "there's no option :option": "l'option :option n'existe pas",
+  "there's no command :command": "la commande :command n'existe pas",
+  ":option could be :options": ":option peut vouloir dire :options",
+  ":command could be :commands": ":command peut vouloir dire :commands",
+  ":value is one argument too many": ":value est un argument de trop",
+  ":options is missing": "il manque :options",
+  ":options are missing": "il manque :options",
+  ":option can't go with :other": ":option ne va pas avec :other",
+  "if that's its value, write :example": "si c'est sa valeur, écrivez :example",
+  ":option needs :other too": ":option a aussi besoin de :other",
+  "one of these is needed: :options": "il faut l'une de ces options : :options",
+  ":option takes at least :count values": ":option prend au moins :count valeurs",
+  ":option takes at most :count values": ":option prend au plus :count valeurs",
+  ":option is deprecated: :instead": ":option est obsolète : :instead",
+  "did you mean :names?": "vouliez-vous dire :names ?",
+  "write it like this: :example": "écrivez-le ainsi : :example",
+  "to give it as an argument, put `--` before it": "pour le donner comme argument, mettez `--` devant",
+  "only one value can be `-`: the input is read once": "une seule valeur peut être `-` : l'entrée n'est lue qu'une fois",
+  "the input is too long for :option: at most :count bytes": "l'entrée est trop longue pour :option : au plus :count octets",
+  "the input for :option isn't text": "l'entrée pour :option n'est pas du texte",
+  "Goes on without asking": "Continue sans rien demander",
+  ":command asks before it goes on, and nobody can answer here": ":command demande avant de continuer, et personne ne peut répondre ici",
+  "to go on without the question, add :option": "pour continuer sans la question, ajoutez :option",
+  "stopped: nothing was done": "arrêté : rien n'a été fait",
+  "[y/N]": "[o/N]",
+  "y yes": "o oui",
+  ":": " :",
+  ", ": ", ",
+  " or ": " ou ",
+}

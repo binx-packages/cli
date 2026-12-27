@@ -1,0 +1,109 @@
+/*
+  shop.bx: a small shop's program, with commands inside commands.
+
+    binx run examples/shop.bx --help
+    binx run examples/shop.bx orders list --city Laval --limit 10
+    binx run examples/shop.bx orders show 17
+    binx run examples/shop.bx orders cancel
+    binx run examples/shop.bx import orders.csv --dry-run -v
+*/
+
+import cli.{Argument, Command, Option, Options}
+
+// ================================================================ options of every command
+
+#[Options]
+type Everywhere {
+  #[Option(short: "v", count: true, help: "Says more; -vv says even more")]
+  verbose: Int = 0
+}
+
+// ================================================================ the commands
+
+#[Command(
+  name: "orders list",
+  about: "Lists the orders",
+  aliases: ["ls"],
+  examples: ["shop orders list --city Laval  # only the orders of Laval"],
+)]
+type ListOrders {
+  #[Option(short: "c", help: "Only the orders of this city")]
+  city: String?
+
+  #[Option(short: "n", help: "How many at most", min: 1, max: 100, env: "SHOP_LIMIT")]
+  limit: Int = 10
+
+  #[Option(help: "In which state", choices: ["open", "paid", "shipped"])]
+  state: String = "open"
+
+  fn handle(self) -> ! {
+    cli.line("{self.limit} {self.state} orders of {self.city ?? "every city"}")
+  }
+}
+
+#[Command(name: "orders show", about: "Shows one order")]
+type ShowOrder {
+  #[Argument(help: "The order's number")]
+  id: Int
+
+  fn handle(self) -> ! {
+    if self.id > 1000 {
+      return NotFound("there's no order {self.id}")
+    }
+    cli.line("order {self.id}: 2 lattes, for Montreal")
+  }
+}
+
+#[Command(name: "orders cancel", about: "Cancels one order", confirm: "Cancel order :id?")]
+type CancelOrder {
+  #[Argument(help: "The order's number", ask: "Which order?")]
+  id: Int
+
+  #[Option(help: "The manager's code", secret: true, env: "SHOP_CODE", ask: "The manager's code?")]
+  code: String
+
+  fn handle(self) -> ! {
+    if self.code != "1234" {
+      cli.refuse("code", "that isn't the manager's code")
+    }
+    cli.info("order {self.id} is cancelled")
+  }
+}
+
+#[Command(name: "import", about: "Reads orders from a file")]
+type ImportOrders {
+  #[Argument(help: "A CSV file", kind: "file", extensions: ["csv"])]
+  file: String
+
+  #[Option(help: "Only says what it would do")]
+  dry_run: Bool
+
+  fn handle(self) -> ! {
+    if Everywhere.given().verbose > 0 {
+      cli.line("reading {self.file}")
+    }
+    if self.dry_run {
+      cli.warn("a dry run: nothing is saved")
+      return
+    }
+    cli.info("done")
+  }
+}
+
+// ================================================================ the program
+
+fn app() -> cli.App {
+  cli.app("shop")
+    .version("1.0.0")
+    .about("Orders of a Montreal café")
+    .options(Everywhere.options())
+    .group("orders", "Works with the orders")
+    .add(ListOrders.command())
+    .add(ShowOrder.command().complete("id", fn(_typed) => ["17\tMontreal", "18\tLaval"]))
+    .add(CancelOrder.command())
+    .add(ImportOrders.command())
+}
+
+fn main() {
+  app().run()
+}

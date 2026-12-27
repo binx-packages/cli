@@ -1,0 +1,400 @@
+/*
+  complete.bx: the Tab key. The shell's script is short: it asks the program
+  itself, `shop __complete zsh orders li`, which answers with one line for
+  each word that fits (and what it does, after a tab) and a last line that
+  starts with `:`
+
+    :          nothing more
+    :files     the shell adds the names of files, of these kinds: `:files csv`
+    :folders   the shell adds the names of folders
+
+  So the script never has to be written again when the program changes.
+*/
+
+import cli.{Opt}
+import parse
+import term
+
+// The first word of a question from the shell.
+let WORD = "__complete"
+
+// ================================================================ a line of the shell
+
+type Line {
+  words: List[String]
+  // The quote that the last word is still in, or "".
+  quote: String
+}
+
+/*
+  Cuts a line into words as a shell does: spaces between them, '...', "..."
+  and \ before a character. No variables and no `*`. With `more`, a line that
+  ends with a space has one more word, still empty.
+*/
+private fn cut(line: String, more: Bool) -> Line {
+  var words: List[String] = []
+  var parts: List[String] = []
+  var open = false
+  var quote = ""
+  var i = 0
+  while i < line.len() {
+    let size = term.char_size(line, i)
+    let c = line.slice(i, i + size)
+    i += size
+    if quote != "" and c == quote {
+      quote = ""
+    } else if c == "\\" and quote != "'" and i < line.len() {
+      let next = line.slice(i, i + term.char_size(line, i))
+      i += next.len()
+      // Inside "...", a \ only counts before these.
+      let plain = quote == "\"" and not ["\"", "\\", "$", "`"].contains(next)
+      parts.push(plain ? "\\" + next : next)
+      open = true
+    } else if quote != "" {
+      parts.push(c)
+    } else if c == "'" or c == "\"" {
+      quote = c
+      open = true
+    } else if c == " " or c == "\t" or c == "\n" {
+      if open {
+        words.push(parts.join(""))
+      }
+      parts = []
+      open = false
+    } else {
+      parts.push(c)
+      open = true
+    }
+  }
+  if open or more {
+    words.push(parts.join(""))
+  }
+  Line(words, quote)
+}
+
+// The words of a line, for App.test.
+fn split(line: String) -> List[String] {
+  cut(line, false).words
+}
+
+// ================================================================ what fits
+
+type Fits {
+  // "value" or "value\tdescription", each the whole word.
+  words: List[String] = []
+  ending: String = ":"
+}
+
+// The answer to `shop __complete <shell> ...`. For bash it's the line up to
+// the cursor, and the characters that bash cuts words at; for the others,
+// the words after the program's name, the last one being typed.
+fn answer(app: cli.App, args: List[String]) -> String {
+  let shell = args.first() ?? ""
+  if shell == "bash" {
+    let line = cut(args.len() > 1 ? args[1] : "", true)
+    let typed = line.words.last() ?? ""
+    let fits = fitting(app, line.words.slice(1, line.words.len()))
+    return for_bash(fits, typed, line.quote, args.len() > 2 ? args[2] : "")
+  }
+  let fits = fitting(app, args.slice(args.len() > 0 ? 1 : 0, args.len()))
+  lines(fits.words, fits.ending)
+}
+
+private fn lines(words: List[String], ending: String) -> String {
+  var out = words
+  out.push(ending)
+  out.join("\n")
+}
+
+/*
+  bash replaces only what follows the last `=` or `:` of the word, and adds
+  no space (`complete -o nospace`), so a folder's name can go on: each word
+  brings its own space. It shows no descriptions.
+*/
+private fn for_bash(fits: Fits, typed: String, quote: String, breaks: String) -> String {
+  var skip = 0
+  for i in 0..typed.len() {
+    if quote == "" and (typed.byte(i) == 61 or typed.byte(i) == 58) and breaks.contains(typed.slice(i, i + 1)) {
+      skip = i + 1
+    }
+  }
+  var words: List[String] = []
+  for w in fits.words {
+    let whole = w.split("\t")[0]
+    let rest = whole.slice(skip, whole.len())
+    words.push(quote == "" ? escaped(rest) + " " : rest)
+  }
+  lines(words, fits.ending)
+}
+
+// A word for bash, with a \ before what it would read otherwise.
+private fn escaped(word: String) -> String {
+  var out = word.replace("\\", "\\\\")
+  for c in [" ", "'", "\"", "$", "`", "&", "|", ";", "<", ">", "(", ")", "*", "?", "[", "]", "#", "!"] {
+    out = out.replace(c, "\\" + c)
+  }
+  out
+}
+
+// What can come at the place of the last word.
+private fn fitting(app: cli.App, args: List[String]) -> Fits {
+  if args.len() == 0 {
+    return Fits()
+  }
+  let typed = args[args.len() - 1]
+  var r = parse.reader(app)
+  for i in 0..args.len() - 1 {
+    r.step(i, args[i])
+  }
+  if r.done() or r.is_foreign {
+    return Fits()
+  }
+
+  if r.waiting >= 0 and not (r.opts[r.waiting].take == 0 and typed.starts_with("-")) {
+    return values_of(r, r.opts[r.waiting], "", typed)
+  }
+  if not r.plain and typed.starts_with("-") {
+    return options_of(r, typed)
+  }
+
+  var out = Fits()
+  if r.words.len() == 0 and not r.plain {
+    for c in app.children(r.cmd().name) {
+      if not c.hidden and c.word().starts_with(typed) {
+        out.words.push(described(c.word(), c.summary))
+      }
+    }
+  }
+  match next_argument(r) {
+    some(o) -> {
+      let more = values_of(r, o, "", typed)
+      for w in more.words {
+        out.words.push(w)
+      }
+      out.ending = more.ending
+    }
+    none -> {}
+  }
+  out
+}
+
+// The argument that the word being typed is for.
+private fn next_argument(r: parse.Reader) -> Opt? {
+  var at = r.words.len()
+  for i in r.arguments() {
+    let o = r.opts[i]
+    if o.last {
+      if r.after_dashes {
+        return o
+      }
+      continue
+    }
+    if at == 0 or o.many {
+      return o
+    }
+    at -= 1
+  }
+  none
+}
+
+// `--ci` can be `--city`; after `--city=`, its values.
+private fn options_of(r: parse.Reader, typed: String) -> Fits {
+  match typed.find("=") {
+    some(eq) -> {
+      let name = typed.slice(typed.starts_with("--") ? 2 : 1, eq)
+      let i = r.longs[name] ?? r.shorts[name] ?? -1
+      if i < 0 {
+        return Fits()
+      }
+      return values_of(r, r.opts[i], typed.slice(0, eq + 1), typed.slice(eq + 1, typed.len()))
+    }
+    none -> {}
+  }
+
+  // `-cLa`: the value right after a letter.
+  if not typed.starts_with("--") and typed.len() > 2 {
+    let letter = typed.slice(1, 1 + term.char_size(typed, 1))
+    let i = r.shorts[letter] ?? -1
+    if i >= 0 and r.opts[i].takes_value() {
+      let start = 1 + letter.len()
+      return values_of(r, r.opts[i], typed.slice(0, start), typed.slice(start, typed.len()))
+    }
+  }
+
+  var out = Fits()
+  for i in r.live {
+    let o = r.opts[i]
+    let used = r.found[i].texts.len() > 0 and not o.many and not o.count
+    if o.positional or o.hidden or used {
+      continue
+    }
+    let on = o.long == "" ? "-" + o.short : "--" + o.long
+    let is_on = parse.turns_off(o) and (o.fallback.first() ?? "") == "true"
+    if on.starts_with(typed) and not is_on {
+      out.words.push(described(on, o.about))
+    }
+    if parse.turns_off(o) and "--no-{o.long}".starts_with(typed) {
+      out.words.push(described("--no-{o.long}", o.about))
+    }
+  }
+  out
+}
+
+// The values option `o` takes that start with `typed`: from the program's
+// own function, its choices, or the files here. `before` is the part of the
+// word that stays.
+private fn values_of(r: parse.Reader, o: Opt, before: String, typed: String) -> Fits {
+  var start = before
+  var word = typed
+  if o.separator != "" {
+    let parts = typed.split(o.separator)
+    word = parts.last() ?? ""
+    start = before + typed.slice(0, typed.len() - word.len())
+  }
+
+  var out = Fits()
+  for c in r.path {
+    for one in c.completers {
+      if o.called(one.name) {
+        let give = one.give
+        for text in give(word) {
+          let parts = text.split("\t")
+          if parts[0].starts_with(word) {
+            out.words.push(described(start + parts[0], parts.len() > 1 ? parts[1] : ""))
+          }
+        }
+        return out
+      }
+    }
+  }
+
+  let choices = o.kind == "Bool" ? ["true", "false"] : o.choices
+  for c in choices {
+    if c.starts_with(word) or (o.any_case and c.lower().starts_with(word.lower())) {
+      out.words.push(described(start + c, ""))
+    }
+  }
+  if o.form == "file" {
+    out.ending = ":files {o.extensions.join(" ")}".trim()
+  } else if o.form == "folder" {
+    out.ending = ":folders"
+  }
+  out
+}
+
+// A word and what it does, on one line.
+private fn described(word: String, about: String) -> String {
+  let plain = term.clean(word)
+  about == "" ? plain : "{plain}\t{term.clean(about)}"
+}
+
+// ================================================================ the scripts
+
+// The script for "bash", "zsh" or "fish".
+fn script(name: String, shell: String) -> String! {
+  let text = match shell {
+    "bash" -> BASH
+    "zsh" -> ZSH
+    "fish" -> FISH
+    _ -> return Invalid("there's no completion for \"{shell}\": it's bash, zsh or fish")
+  }
+  text.replace("@FUNCTION@", "_{function_name(name)}").replace("@NAME@", name).replace("@WORD@", WORD)
+}
+
+// A name for the script's function: only letters, digits and `_`.
+private fn function_name(name: String) -> String {
+  var out: List[String] = []
+  for i in 0..name.len() {
+    let b = name.byte(i)
+    let fits = (b >= 97 and b <= 122) or (b >= 65 and b <= 90) or (b >= 48 and b <= 57)
+    out.push(fits ? name.slice(i, i + 1) : "_")
+  }
+  out.join("")
+}
+
+let BASH = """
+  # bash completion for @NAME@
+  @FUNCTION@() \{
+    local program=$\{COMP_WORDS[0]} current=$\{COMP_WORDS[COMP_CWORD]} line file kinds kind IFS=$'\\n'
+    program=$\{program/#\\~/$HOME}
+    COMPREPLY=()
+    while IFS= read -r line; do
+      case $line in
+        :files*|:folders)
+          [[ $current == [=:] ]] && current=
+          kinds=$\{line#:files}
+          while IFS= read -r file; do
+            [[ -z $file ]] && continue
+            if [[ -d $file ]]; then
+              COMPREPLY+=("$(printf %q "$file")/")
+            elif [[ $line == :files ]]; then
+              COMPREPLY+=("$(printf %q "$file") ")
+            elif [[ $line == :files* ]]; then
+              IFS=' '
+              for kind in $kinds; do
+                [[ $file == *.$kind ]] && COMPREPLY+=("$(printf %q "$file") ")
+              done
+            fi
+          done <<< "$(compgen -f -- "$current")"
+          ;;
+        :*) ;;
+        ?*) COMPREPLY+=("$line") ;;
+      esac
+    done <<< "$("$program" @WORD@ bash "$\{COMP_LINE:0:COMP_POINT}" "$COMP_WORDBREAKS" 2>/dev/null)"
+  }
+  complete -o nospace -F @FUNCTION@ @NAME@
+  """
+
+let ZSH = """
+  #compdef @NAME@
+  # zsh completion for @NAME@
+  @FUNCTION@() \{
+    local program=$\{(Q)words[1]} line ending
+    program=$\{~program}
+    local -a found items
+    found=("$\{(@f)$("$program" @WORD@ zsh "$\{(@Q)words[2,CURRENT-1]}" "$\{(Q)PREFIX}" 2>/dev/null)}")
+    ending=$\{found[-1]}
+    found[-1]=()
+    for line in "$\{found[@]}"; do
+      if [[ $line == *$'\\t'* ]]; then
+        items+=("$\{$\{line%%$'\\t'*}//:/\\\\:}:$\{line#*$'\\t'}")
+      else
+        items+=("$\{line//:/\\\\:}")
+      fi
+    done
+    (( $\{#items} )) && _describe '@NAME@' items
+    [[ $ending == :?* && $PREFIX == --*=* ]] && compset -P '*='
+    case $ending in
+      :files) _files ;;
+      :files*) _files -g "*.($\{(j:|:)$\{(s: :)ending#:files }})(-.)" ;;
+      :folders) _files -/ ;;
+    esac
+  }
+  if [[ $\{funcstack[1]} == @FUNCTION@ ]]; then
+    @FUNCTION@ "$@"
+  else
+    compdef @FUNCTION@ @NAME@
+  fi
+  """
+
+let FISH = """
+  # fish completion for @NAME@
+  function _@FUNCTION@
+    set -l before (commandline -opc)
+    set -l current (commandline -ct)
+    set -l found ($before[1] @WORD@ fish $before[2..-1] "$current" 2>/dev/null)
+    set -l path (string replace -r '^--[^=]*=' '' -- "$current")
+    for line in $found
+      switch $line
+        case ':files' ':files *'
+          __fish_complete_path "$path"
+        case ':folders'
+          __fish_complete_directories "$path"
+        case ':*'
+        case '*'
+          echo $line
+      end
+    end
+  end
+  complete -c @NAME@ -f -a '(_@FUNCTION@)'
+  """

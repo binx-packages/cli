@@ -1,0 +1,505 @@
+/*
+  help.bx: what people read: the help of a command, and the message when a
+  command line is wrong, with an arrow under the word it's about.
+*/
+
+import cli.{Cmd, Opt}
+import parse
+import term
+import values
+import words.{say}
+
+// ================================================================ what a command has
+
+// The options and arguments that count for the last command of `path`: its
+// own, and those of the ones above that are for every command.
+fn opts_of(app: cli.App, path: List[Cmd]) -> List[Opt] {
+  parse.reader_at(app, path).live_opts()
+}
+
+// `shop orders list [options] <city>`
+fn usage(app: cli.App, path: List[Cmd]) -> String {
+  let c = path[path.len() - 1]
+  var parts = [full_name(app, c)]
+  if c.usage != "" {
+    parts.push(c.usage)
+    return parts.join(" ")
+  }
+  let opts = opts_of(app, path)
+  var others = false
+  for o in opts {
+    if o.positional or o.hidden {
+      continue
+    }
+    if o.required {
+      parts.push(parse.full(o))
+    } else {
+      others = true
+    }
+  }
+  if others {
+    parts.push("[{say(app.texts, "options", {})}]")
+  }
+  for o in opts {
+    if o.positional and not o.hidden {
+      let dots = o.many ? "..." : ""
+      let one = "{o.last ? "-- " : ""}{o.label()}{dots}"
+      parts.push(o.required ? one : "[{one}]")
+    }
+  }
+  if app.children(c.name).len() > 0 {
+    let one = "<{say(app.texts, "command", {})}>"
+    parts.push(c.act.len() > 0 ? "[{one}]" : one)
+  }
+  parts.join(" ")
+}
+
+// The program's name and the command's: "shop orders list".
+fn full_name(app: cli.App, c: Cmd) -> String {
+  c.name == "" ? app.name : "{app.name} {c.name}"
+}
+
+// ================================================================ a page of help
+
+// A line of a list: `-c, --city <city>` and what it does.
+type Row {
+  names: String
+  value: String
+  text: String
+  notes: List[String]
+
+  fn size(self) -> Int {
+    term.columns(self.names) + term.columns(self.value)
+  }
+}
+
+type Section {
+  title: String
+  rows: List[Row]
+}
+
+/*
+  The help of the last command of `path`. `whole` (--help) has the long
+  explanations too; `-h` leaves them out. `most` is the width in columns.
+*/
+fn page(app: cli.App, path: List[Cmd], whole: Bool, most: Int, color: Bool) -> String {
+  let c = path[path.len() - 1]
+  let top = path.len() == 1
+  let style = app.colors_of
+  var out: List[String] = []
+
+  if top and app.top != "" {
+    out.push(lines(app.top, most))
+  }
+  if c.summary != "" {
+    out.push(lines(c.summary, most))
+  }
+  if c.deprecated != "" {
+    let text = say(app.texts, "deprecated: :instead", {"instead": c.deprecated})
+    out.push(term.paint(text, style.warning, color))
+  }
+  if whole and c.details != "" {
+    out.push(lines(c.details, most))
+  }
+
+  let title = titled(app, say(app.texts, "Usage", {}))
+  let start = term.columns(title) + 1
+  var used = term.wrap(usage(app, path), at_least(most - start, 20))
+  used[0] = term.paint(title, style.heading, color) + " " + used[0]
+  out.push(used.join("\n" + " ".repeat(start)))
+
+  let sections = sections_of(app, path)
+  let left = left_width(sections, most)
+  for s in sections {
+    var shown = [heading(app, s.title, style.heading, color)]
+    for r in s.rows {
+      shown.push(row(r, left, most, whole, style, color))
+    }
+    out.push(shown.join("\n"))
+  }
+
+  if c.examples.len() > 0 {
+    var shown = [heading(app, say(app.texts, "Examples", {}), style.heading, color)]
+    let all = examples(c.examples)
+    for e in all {
+      shown.push(example_line(e, all, most, style, color))
+    }
+    out.push(shown.join("\n"))
+  }
+
+  let more = closing(app, path, whole)
+  if more != "" {
+    out.push(lines(more, most))
+  }
+  if top and app.bottom != "" {
+    out.push(lines(app.bottom, most))
+  }
+  out.join("\n\n")
+}
+
+private fn at_least(n: Int, least: Int) -> Int {
+  n < least ? least : n
+}
+
+private fn lines(text: String, most: Int) -> String {
+  term.wrap(text, most).join("\n")
+}
+
+private fn heading(app: cli.App, title: String, code: String, color: Bool) -> String {
+  term.paint(titled(app, title), code, color)
+}
+
+// "Options:"; in French, a space goes before the colon.
+private fn titled(app: cli.App, title: String) -> String {
+  title + say(app.texts, ":", {})
+}
+
+// Where to read more, when there is more.
+private fn closing(app: cli.App, path: List[Cmd], whole: Bool) -> String {
+  let c = path[path.len() - 1]
+  let name = full_name(app, c)
+  if app.children(c.name).len() > 0 {
+    let word = "<{say(app.texts, "command", {})}>"
+    return say(app.texts, "`:command` tells more about one", {"command": "{name} {word} --help"})
+  }
+  var more = c.details != ""
+  for o in c.opts() {
+    more = more or o.details != ""
+  }
+  if whole or not more {
+    return ""
+  }
+  say(app.texts, "`:command` tells more", {"command": "{name} --help"})
+}
+
+// ------------------------------------------------ the lists
+
+// The commands, arguments and options of a command, under their headings.
+fn sections_of(app: cli.App, path: List[Cmd]) -> List[Section] {
+  let c = path[path.len() - 1]
+  var out: List[Section] = []
+
+  let below = app.whole_tree ? app.below(c.name) : app.children(c.name)
+  for one in below {
+    if one.hidden {
+      continue
+    }
+    var names = app.whole_tree ? one.name.slice(c.name.len(), one.name.len()).trim() : one.word()
+    for a in one.aliases {
+      names += ", " + a
+    }
+    var notes: List[String] = []
+    if one.deprecated != "" {
+      notes.push(say(app.texts, "deprecated: :instead", {"instead": one.deprecated}))
+    }
+    let title = one.heading ?: say(app.texts, "Commands", {})
+    out = with_row(out, title, Row(names, "", one.summary, notes))
+  }
+
+  // Its own options come first, then those of the commands above.
+  let own = c.opts().len()
+  let opts = opts_of(app, path)
+  for o in opts {
+    if o.positional and not o.hidden {
+      let dots = o.many ? "..." : ""
+      out = with_row(
+        out,
+        say(app.texts, "Arguments", {}),
+        Row("", o.label() + dots, about(o), notes(app, o)),
+      )
+    }
+  }
+  for i in 0..opts.len() {
+    let o = opts[i]
+    if o.positional or o.hidden {
+      continue
+    }
+    let title = i >= own ? "Options for every command" : "Options"
+    out = with_row(
+      out,
+      o.heading ?: say(app.texts, title, {}),
+      Row(option_names(o), option_value(o), about(o), notes(app, o)),
+    )
+  }
+  out
+}
+
+private fn about(o: Opt) -> String {
+  o.details == "" ? o.about : "{o.about}\n{o.details}"
+}
+
+private fn with_row(sections: List[Section], title: String, r: Row) -> List[Section] {
+  var out = sections
+  for i in 0..out.len() {
+    if out[i].title == title {
+      var s = out[i]
+      s.rows.push(r)
+      out[i] = s
+      return out
+    }
+  }
+  out.push(Section(title, [r]))
+  out
+}
+
+// `-c, --city`, or `    --city` without a short name, so they line up.
+fn option_names(o: Opt) -> String {
+  if o.long == "" {
+    return "-" + o.short
+  }
+  let long = (parse.turns_off(o) ? "--[no-]" : "--") + o.long
+  o.short == "" ? "    " + long : "-{o.short}, {long}"
+}
+
+// ` <city>`, `[=<when>]` when it may be left out, `...` when it repeats.
+fn option_value(o: Opt) -> String {
+  if not o.takes_value() {
+    return o.count ? "..." : ""
+  }
+  let one = "<{o.shown()}>"
+  if o.when_alone != "" {
+    return "[={one}]"
+  }
+  if o.take == 0 {
+    return " {one}..."
+  }
+  // `value: "x y"` with two values is `<x> <y>`.
+  let words = o.shown().split(" ")
+  if o.take > 1 and words.len() == o.take {
+    return " <{words.join("> <")}>"
+  }
+  " {one}".repeat(o.take)
+}
+
+// What a person needs to know beside the description.
+fn notes(app: cli.App, o: Opt) -> List[String] {
+  let t = app.texts
+  var out: List[String] = []
+  let comma = say(t, ", ", {})
+  if o.choices.len() > 0 {
+    out.push(say(t, "one of: :choices", {"choices": o.choices.join(comma)}))
+  }
+  if o.fallback.len() > 0 and not o.hide_default and not o.secret {
+    var texts: List[String] = []
+    for f in o.fallback {
+      texts.push(values.shown(o, f))
+    }
+    let text = texts.join(comma)
+    // "off", 0 for a count and an empty text say nothing.
+    if text != "" and not (o.kind == "Bool" and text == "false") and not (o.count and text == "0") {
+      out.push(say(t, "default: :value", {"value": text}))
+    }
+  }
+  if o.required and not o.positional {
+    out.push(say(t, "required", {}))
+  }
+  if o.many and not o.positional and o.take == 1 {
+    out.push(say(t, "can be repeated", {}))
+  }
+  let variable = parse.env_of(app, o)
+  if variable != "" {
+    out.push(say(t, "variable: :name", {"name": variable}))
+  }
+  if o.aliases.len() > 0 {
+    var names: List[String] = []
+    for a in o.aliases {
+      names.push((a.len() == 1 ? "-" : "--") + a)
+    }
+    out.push(say(t, "also: :names", {"names": names.join(comma)}))
+  }
+  if o.deprecated != "" {
+    out.push(say(t, "deprecated: :instead", {"instead": o.deprecated}))
+  }
+  out
+}
+
+// ------------------------------------------------ drawing them
+
+// The width of the left column: the longest name, unless it's so long that
+// little is left for the descriptions.
+private fn left_width(sections: List[Section], most: Int) -> Int {
+  let limit = most * 2 / 5
+  var n = 0
+  for s in sections {
+    for r in s.rows {
+      if r.size() > n and r.size() <= limit {
+        n = r.size()
+      }
+    }
+  }
+  n
+}
+
+private fn row(r: Row, left: Int, most: Int, whole: Bool, style: cli.Style, color: Bool) -> String {
+  let names = term.paint(r.names, style.name, color) + term.paint(r.value, style.value, color)
+  var parts: List[String] = []
+  for n in r.notes {
+    parts.push("[{n}]")
+  }
+  let notes = parts.join(" ")
+
+  // The first line says what it does, the others are for --help.
+  let all = r.text.split("\n")
+  var texts = whole ? all : [all[0]]
+  // Where the notes start in the first line.
+  var plain = texts[0].len()
+  if notes != "" {
+    texts[0] = plain == 0 ? notes : "{texts[0]} {notes}"
+    plain += plain == 0 ? 0 : 1
+  }
+  if texts.len() == 1 and texts[0] == "" {
+    return "  " + names
+  }
+
+  // On a narrow screen, or after a long name, the text goes below.
+  let below = r.size() > left or most - left - 4 < 20
+  let margin = below ? 6 : left + 4
+  var out: List[String] = []
+  for i in 0..texts.len() {
+    var at = 0
+    for line in term.wrap(texts[i], at_least(most - margin, 20)) {
+      out.push(i == 0 ? dimmed(line, plain - at, style.note, color) : line)
+      at += line.len() + 1
+    }
+  }
+  let gap = below ? "\n" + " ".repeat(margin) : " ".repeat(margin - 2 - r.size())
+  "  {names}{gap}{out.join("\n" + " ".repeat(margin))}"
+}
+
+// `line` with everything after its first `plain` bytes in the notes' color.
+private fn dimmed(line: String, plain: Int, code: String, color: Bool) -> String {
+  if plain >= line.len() {
+    return line
+  }
+  if plain <= 0 {
+    return term.paint(line, code, color)
+  }
+  line.slice(0, plain) + term.paint(line.slice(plain, line.len()), code, color)
+}
+
+// ------------------------------------------------ examples
+
+type Example {
+  line: String
+  note: String
+}
+
+// "shop orders list  # all of them": the command, and what it's for.
+fn examples(list: List[String]) -> List[Example] {
+  var out: List[Example] = []
+  for e in list {
+    match e.find(" # ") {
+      some(at) -> out.push(Example(e.slice(0, at).trim(), e.slice(at + 3, e.len()).trim()))
+      none -> out.push(Example(e, ""))
+    }
+  }
+  out
+}
+
+private fn example_line(e: Example, all: List[Example], most: Int, style: cli.Style, color: Bool) -> String {
+  if e.note == "" {
+    return "  " + e.line
+  }
+  var left = 0
+  for x in all {
+    if term.columns(x.line) > left {
+      left = term.columns(x.line)
+    }
+  }
+  let note = term.paint("# " + e.note, style.note, color)
+  if left + 6 + term.columns(e.note) > most {
+    return "  {note}\n  {e.line}"
+  }
+  "  {term.pad(e.line, left)}  {note}"
+}
+
+// ================================================================ messages
+
+/*
+  What went wrong, where, and what to write:
+
+    error: --limit takes a whole number from 1 to 100, not "abc"
+
+      shop orders list --limit abc
+                               ^^^
+
+    help: write it like this: --limit 10
+    help: `shop orders list --help` lists the options
+*/
+fn trouble(app: cli.App, r: parse.Reader, args: List[String], most: Int, color: Bool) -> String {
+  let p = r.wrong[0]
+  let style = app.colors_of
+  var out = [message(app, "error", p.text, style.error, color)]
+  if p.at >= 0 {
+    out.push("")
+    for line in arrow(app, r, args, most) {
+      out.push("  " + line)
+    }
+    out.push("")
+  }
+  if p.help != "" {
+    out.push(message(app, "help", p.help, style.info, color))
+  }
+  let key = r.is_group() ? "`:command` lists the commands" : "`:command` lists the options"
+  let see = say(app.texts, key, {"command": "{full_name(app, r.cmd())} --help"})
+  out.push(message(app, "help", see, style.info, color))
+  out.join("\n")
+}
+
+// "error: ..." in the program's language and colors.
+fn message(app: cli.App, what: String, text: String, code: String, color: Bool) -> String {
+  "{term.paint(titled(app, say(app.texts, what, {})), code, color)} {text}"
+}
+
+// The command line up to the word it's about, and an arrow under it.
+private fn arrow(app: cli.App, r: parse.Reader, args: List[String], most: Int) -> List[String] {
+  let p = r.wrong[0]
+  var before: List[String] = []
+  for i in 0..p.at {
+    before.push(typed(args[i], r.secret_at.contains(i)))
+  }
+  let raw = args[p.at]
+  let word = typed(raw, r.secret_at.contains(p.at))
+  // When it's shown otherwise than typed, the arrow is under all of it.
+  let whole = word != raw or p.size < 0
+  let from = whole ? 0 : term.columns(raw.slice(0, p.from))
+  let wide = whole ? term.columns(word) : term.columns(raw.slice(p.from, p.from + p.size))
+
+  // Too long for the screen: the words before it are left out.
+  var shown = before.len() == 0 ? app.name : "{app.name} {before.join(" ")}"
+  if p.at > 0 and term.columns(shown) + 1 + term.columns(word) + 6 > most {
+    let near = before.last() ?? ""
+    let short = near == "" or term.columns(near) > most / 2
+    shown = short ? "{app.name} ..." : "{app.name} ... {near}"
+  }
+  let end = p.at + 1 < args.len() ? " ..." : ""
+
+  // The word alone is too long: only the part the arrow is at.
+  let room = at_least(most - term.columns(shown) - 14, 20)
+  if term.columns(word) > room or word.len() > room * 8 {
+    let start = from > room / 2 ? from - room / 2 : 0
+    let part = (start > 0 ? "..." : "") + term.cut(word, start, room) + "..."
+    let at = from - start + (start > 0 ? 3 : 0)
+    let size = wide > room + 3 - at ? at_least(room + 3 - at, 1) : at_least(wide, 1)
+    return ["{shown} {part}{end}", " ".repeat(term.columns(shown) + 1 + at) + "^".repeat(size)]
+  }
+  ["{shown} {word}{end}", " ".repeat(term.columns(shown) + 1 + from) + "^".repeat(at_least(wide, 1))]
+}
+
+// A word as it's typed in a shell, safe to show.
+private fn typed(raw: String, secret: Bool) -> String {
+  if secret {
+    let eq = raw.find("=") ?? -1
+    return raw.starts_with("--") and eq > 0 ? raw.slice(0, eq + 1) + "***" : "***"
+  }
+  let safe = term.clean(raw)
+  if safe == "" {
+    return "''"
+  }
+  for c in [" ", "'", "\"", "$", "*", "?", "&", "|", ";", "<", ">", "(", ")", "#", "`", "\\"] {
+    if safe.contains(c) {
+      return "'{safe.replace("'", "'\\''")}'"
+    }
+  }
+  safe
+}

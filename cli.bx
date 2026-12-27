@@ -1,0 +1,1636 @@
+/*
+  cli: command-line programs, with commands, options and help.
+
+    import cli.{Command, Option}
+
+    #[Command(name: "orders list", about: "Lists the orders")]
+    type ListOrders {
+      #[Option(short: "c", help: "Only the orders of this city")]
+      city: String = "Montreal"
+
+      #[Option(help: "How many at most", min: 1, max: 100)]
+      limit: Int = 10
+
+      fn handle(self) -> ! {
+        cli.line("{self.limit} orders of {self.city}")
+      }
+    }
+
+    fn main() {
+      cli.app("shop").version("1.0.0").add(ListOrders.command()).run()
+    }
+
+  A command is a type: its fields are what somebody can type, with their
+  defaults, and `handle` is what it does. The rest (help, errors, completion
+  for the shell, a man page) is made from it.
+
+  In this file:
+    1. the attributes          #[Command], #[Option], #[Argument], #[Options], #[Include]
+    2. commands without a type cli.command, cli.option, cli.argument
+    3. the program             cli.app(...) and its settings
+    4. running and testing     run, call, test
+    5. inside a command        cli.line, cli.info, cli.exit, cli.refuse...
+    6. what they're made of    Style, Opt, Cmd, Values, Call
+
+  The other files: fields.bx (from a type's fields to options), parse.bx
+  (reads a command line), values.bx (from text to values), run.bx (runs it),
+  help.bx (help and messages), complete.bx (the shell), docs.bx (man pages,
+  Markdown), checks.bx (mistakes in the program itself), term.bx (colors,
+  widths), words.bx (every text, and French).
+*/
+
+import checks
+import complete
+import docs
+import fields
+import help
+import io
+import json
+import os
+import parse
+import process
+import run
+import term
+import words
+
+// ================================================================ 1. the attributes
+
+// Above a type: it's a command.
+#[Mark]
+type Command {
+  // The whole path, "orders list". Without it, the type's name:
+  // `ListOrders` is `list-orders`.
+  name: String = ""
+  about: String = ""
+  details: String = ""
+  // "shop orders list --city Laval  # only the orders of Laval"
+  examples: List[String] = []
+  aliases: List[String] = []
+  heading: String = ""
+  usage: String = ""
+  hidden: Bool = false
+  deprecated: String = ""
+  // Everything after the name goes to the last argument, options included.
+  raw: Bool = false
+  // Asked before it runs: "Delete order :id?". `--yes` answers it.
+  confirm: String = ""
+  // Names separated by spaces: "json csv".
+  at_most_one: List[String] = []
+  at_least_one: List[String] = []
+  together: List[String] = []
+}
+
+// Above a field: more about the option it is.
+#[Mark]
+type Option {
+  help: String = ""
+  short: String = ""
+  // The long name; without it the field's, with `-` for `_`.
+  name: String = ""
+  aliases: List[String] = []
+  value: String = ""
+  details: String = ""
+  heading: String = ""
+  env: String = ""
+
+  choices: List[String] = []
+  any_case: Bool = false
+  min: Decimal? = none
+  max: Decimal? = none
+  min_items: Int = 0
+  max_items: Int = 0
+  required: Bool = false
+  // Asked when it's missing and somebody is there: "Which city?".
+  ask: String = ""
+  // `-` is what comes on the input: `echo hello | shop note -`.
+  from_input: Bool = false
+
+  // `-vvv` is 3.
+  count: Bool = false
+  // `--no-color` too. A switch that is on by default always has it.
+  negate: Bool = false
+  // The value of `--color` when nothing follows it.
+  when_alone: String = ""
+  take: Int = 1
+  separator: String = ""
+  // Its value may start with a dash: `--args --fast`.
+  dash_values: Bool = false
+  last_wins: Bool = false
+
+  needs: List[String] = []
+  excludes: List[String] = []
+  required_if: List[String] = []
+  required_unless: List[String] = []
+
+  // "file", "folder" or "size".
+  kind: String = ""
+  extensions: List[String] = []
+  secret: Bool = false
+  hide_default: Bool = false
+  hidden: Bool = false
+  deprecated: String = ""
+  // For every command below this one too.
+  everywhere: Bool = false
+}
+
+// Above a field: it's an argument, a value without a name.
+#[Mark]
+type Argument {
+  help: String = ""
+  value: String = ""
+  details: String = ""
+  env: String = ""
+
+  choices: List[String] = []
+  any_case: Bool = false
+  min: Decimal? = none
+  max: Decimal? = none
+  min_items: Int = 0
+  max_items: Int = 0
+  required: Bool = false
+  // Asked when it's missing and somebody is there: "Which order?".
+  ask: String = ""
+  // `-` is what comes on the input: `echo hello | shop note -`.
+  from_input: Bool = false
+
+  kind: String = ""
+  extensions: List[String] = []
+  secret: Bool = false
+  hide_default: Bool = false
+  hidden: Bool = false
+
+  // Takes everything from its first word on, options included.
+  rest: Bool = false
+  // Takes only what comes after `--`.
+  last: Bool = false
+}
+
+// Above a type: options that several commands share.
+#[Mark]
+type Options {
+}
+
+// Above a field of a command: that type's options are the command's too.
+#[Mark]
+type Include {
+}
+
+extend #[Command] {
+  // The command, for `App.add`.
+  fn command() -> Cmd {
+    Cmd(
+      name: Self.name ?: fields.dashes(Self.type_name),
+      summary: Self.about,
+      details: Self.details,
+      examples: Self.examples,
+      aliases: Self.aliases,
+      heading: Self.heading,
+      usage: Self.usage,
+      hidden: Self.hidden,
+      deprecated: Self.deprecated,
+      raw: Self.raw,
+      confirm: Self.confirm,
+      at_most_one: Self.at_most_one,
+      at_least_one: Self.at_least_one,
+      together: Self.together,
+      made: [fn() => Self.cli_opts()],
+      act: [
+        fn(v: Values) -> ! {
+          let me: Self? = json.decode(v.json_of(Self.type_name))
+          let filled = me ?? panic(fields.unfilled(Self.type_name))
+          filled.handle()
+        },
+      ],
+    )
+  }
+
+  // What it does. A type without one only holds options for the commands
+  // below it, and shows its help.
+  fn handle(self) -> ! {
+    return Failed("", {fields.SHOW_HELP: "yes"})
+  }
+
+  // Its values, from anywhere in a command below it.
+  fn given() -> Self {
+    let me: Self? = json.decode(fields.given_json(Self.type_name))
+    me ?? panic(fields.not_given(Self.type_name))
+  }
+
+  private fn cli_opts() -> List[Opt] {
+    var list: List[Opt] = []
+    for f in Self.fields {
+      if f.has(Include) {
+        list.push(Opt(name: f.name, kind: fields.INCLUDE))
+      } else if f.has(Argument) {
+        list.push(
+          fields.typed(
+            Opt(
+              name: f.name,
+              positional: true,
+              about: f.get(Argument).help,
+              value: f.get(Argument).value,
+              details: f.get(Argument).details,
+              env: f.get(Argument).env,
+              choices: f.get(Argument).choices,
+              any_case: f.get(Argument).any_case,
+              min: f.get(Argument).min,
+              max: f.get(Argument).max,
+              min_items: f.get(Argument).min_items,
+              max_items: f.get(Argument).max_items,
+              required: f.get(Argument).required,
+              ask: f.get(Argument).ask,
+              from_input: f.get(Argument).from_input,
+              form: f.get(Argument).kind,
+              extensions: f.get(Argument).extensions,
+              secret: f.get(Argument).secret,
+              hide_default: f.get(Argument).hide_default,
+              hidden: f.get(Argument).hidden,
+              rest: f.get(Argument).rest,
+              last: f.get(Argument).last,
+            ),
+            f.type,
+            Self.type_name,
+          ),
+        )
+      } else if f.has(Option) {
+        list.push(
+          fields.typed(
+            Opt(
+              name: f.name,
+              long: f.get(Option).name ?: f.name.replace("_", "-"),
+              short: f.get(Option).short,
+              aliases: f.get(Option).aliases,
+              about: f.get(Option).help,
+              value: f.get(Option).value,
+              details: f.get(Option).details,
+              heading: f.get(Option).heading,
+              env: f.get(Option).env,
+              choices: f.get(Option).choices,
+              any_case: f.get(Option).any_case,
+              min: f.get(Option).min,
+              max: f.get(Option).max,
+              min_items: f.get(Option).min_items,
+              max_items: f.get(Option).max_items,
+              required: f.get(Option).required,
+              ask: f.get(Option).ask,
+              from_input: f.get(Option).from_input,
+              count: f.get(Option).count,
+              negate: f.get(Option).negate,
+              when_alone: f.get(Option).when_alone,
+              take: f.get(Option).take,
+              separator: f.get(Option).separator,
+              dash_values: f.get(Option).dash_values,
+              last_wins: f.get(Option).last_wins,
+              needs: f.get(Option).needs,
+              excludes: f.get(Option).excludes,
+              required_if: f.get(Option).required_if,
+              required_unless: f.get(Option).required_unless,
+              form: f.get(Option).kind,
+              extensions: f.get(Option).extensions,
+              secret: f.get(Option).secret,
+              hide_default: f.get(Option).hide_default,
+              hidden: f.get(Option).hidden,
+              deprecated: f.get(Option).deprecated,
+              everywhere: f.get(Option).everywhere,
+            ),
+            f.type,
+            Self.type_name,
+          ),
+        )
+      } else {
+        list.push(
+          fields.typed(Opt(name: f.name, long: f.name.replace("_", "-")), f.type, Self.type_name),
+        )
+      }
+    }
+
+    // Which fields have no default: a value can't be made without them.
+    var needed: List[Bool] = []
+    for i in 0..list.len() {
+      let without: Self? = json.decode(fields.all_but(list, i))
+      needed.push(match without {
+        some(_) -> false
+        none -> true
+      })
+    }
+    let start: Self? = json.decode(fields.stand_ins(list, needed))
+    match start {
+      some(s) -> s.cli_defaults(list, needed)
+      none -> panic(fields.no_start(Self.type_name))
+    }
+  }
+
+  // The options with the defaults that this value has, and those of the
+  // types it includes.
+  private fn cli_defaults(self, list: List[Opt], needed: List[Bool]) -> List[Opt] {
+    var out: List[Opt] = []
+    var i = 0
+    for f in Self.fields {
+      if f.has(Include) {
+        for o in f.value.cli_included() {
+          out.push(fields.held_in(o, Self.type_name, f.name))
+        }
+      } else {
+        out.push(fields.with_default(list[i], json.encode_with_secrets(f.value), needed[i]))
+      }
+      i += 1
+    }
+    out
+  }
+}
+
+extend #[Options] {
+  // These options for `App.options`, or for a command and those below it.
+  fn options() -> List[Opt] {
+    let start: Self? = json.decode("\{\}")
+    match start {
+      some(s) -> s.cli_included()
+      none -> panic(fields.no_start(Self.type_name))
+    }
+  }
+
+  // Their values, from anywhere in a command that has them.
+  fn given() -> Self {
+    let me: Self? = json.decode(fields.given_json(Self.type_name))
+    me ?? panic(fields.not_given(Self.type_name))
+  }
+
+  // The options, with the defaults that this value has.
+  fn cli_included(self) -> List[Opt] {
+    var out: List[Opt] = []
+    for f in Self.fields {
+      if f.has(Option) {
+        out.push(
+          fields.with_default(
+            fields.typed(
+              Opt(
+                name: f.name,
+                long: f.get(Option).name ?: f.name.replace("_", "-"),
+                short: f.get(Option).short,
+                aliases: f.get(Option).aliases,
+                about: f.get(Option).help,
+                value: f.get(Option).value,
+                details: f.get(Option).details,
+                heading: f.get(Option).heading,
+                env: f.get(Option).env,
+                choices: f.get(Option).choices,
+                any_case: f.get(Option).any_case,
+                min: f.get(Option).min,
+                max: f.get(Option).max,
+                min_items: f.get(Option).min_items,
+                max_items: f.get(Option).max_items,
+                required: f.get(Option).required,
+                ask: f.get(Option).ask,
+                from_input: f.get(Option).from_input,
+                count: f.get(Option).count,
+                negate: f.get(Option).negate,
+                when_alone: f.get(Option).when_alone,
+                take: f.get(Option).take,
+                separator: f.get(Option).separator,
+                dash_values: f.get(Option).dash_values,
+                last_wins: f.get(Option).last_wins,
+                needs: f.get(Option).needs,
+                excludes: f.get(Option).excludes,
+                required_if: f.get(Option).required_if,
+                required_unless: f.get(Option).required_unless,
+                form: f.get(Option).kind,
+                extensions: f.get(Option).extensions,
+                secret: f.get(Option).secret,
+                hide_default: f.get(Option).hide_default,
+                hidden: f.get(Option).hidden,
+                deprecated: f.get(Option).deprecated,
+                everywhere: f.get(Option).everywhere,
+              ),
+              f.type,
+              Self.type_name,
+            ),
+            json.encode_with_secrets(f.value),
+            false,
+          ),
+        )
+      } else {
+        out.push(
+          fields.with_default(
+            fields.typed(Opt(name: f.name, long: f.name.replace("_", "-")), f.type, Self.type_name),
+            json.encode_with_secrets(f.value),
+            false,
+          ),
+        )
+      }
+    }
+    out
+  }
+}
+
+// ================================================================ 2. commands without a type
+
+/*
+  A command made while the program runs, for one whose options aren't known
+  before (they come from a file, or a plugin):
+
+    cli.command("ping")
+      .about("Says pong")
+      .option(cli.option("times").int().default("1"))
+      .run(fn(v) => cli.line("pong".repeat(v.int("times") ?? 1)))
+*/
+fn command(name: String) -> Cmd {
+  Cmd(name)
+}
+
+// `--name`, for Cmd.option.
+fn option(name: String) -> Opt {
+  fields.one_letter(Opt(name: name, long: name))
+}
+
+// A value without a name, for Cmd.argument.
+fn argument(name: String) -> Opt {
+  Opt(name: name, positional: true)
+}
+
+// ================================================================ 3. the program
+
+/*
+  A program: its commands and its settings. Every function gives a changed
+  copy, so they chain, and `run` comes last.
+*/
+type App {
+  name: String
+  number: String = ""
+  start: Cmd = Cmd("")
+  cmds: List[Cmd] = []
+
+  top: String = ""
+  bottom: String = ""
+  day: String = ""
+  whole_tree: Bool = false
+  in_order: Bool = true
+  colors_of: Style = Style()
+  color: String = "auto"
+  columns: Int = 0
+  most_columns: Int = 100
+  texts: Map[String, String] = {}
+
+  prefix: String = ""
+  vars: Map[String, String] = {}
+  abbreviations: Bool = false
+  last_wins: Bool = false
+  guess: Int = -1
+  codes: Map[String, Int] = {}
+  wrong_code: Int = 2
+
+  completion_name: String = "completion"
+  help_command: Bool = true
+  other: List[fn(List[String]) -> !] = []
+  is_ready: Bool = false
+  longest: Int = 60
+
+  asks: String = "auto"
+  tries: Int = 3
+  replies: List[String] = []
+  yes_long: String = "yes"
+  yes_short: String = "y"
+  no_code: Int = 1
+  most_input: Int = 10_000_000
+  // How the program ends when the exit code isn't 0.
+  leave: fn(Int)
+
+  // ------------------------------------------------ what it is
+
+  // Shown by `--version`; without one there's no such option.
+  fn version(self, number: String) -> App {
+    var a = self
+    a.number = number
+    a
+  }
+
+  // One line, at the top of the help.
+  fn about(self, text: String) -> App {
+    var a = self
+    a.start.summary = text
+    a
+  }
+
+  // More, for `--help`, the man page and the Markdown page.
+  fn more(self, text: String) -> App {
+    var a = self
+    a.start.details = text
+    a
+  }
+
+  fn example(self, line: String) -> App {
+    var a = self
+    a.start.examples.push(line)
+    a
+  }
+
+  // ------------------------------------------------ what it does
+
+  // A command: `ListOrders.command()`, or one from `cli.command`.
+  fn add(self, c: Cmd) -> App {
+    var a = self
+    a.cmds.push(c)
+    a
+  }
+
+  // Several at once.
+  fn commands(self, list: List[Cmd]) -> App {
+    var a = self
+    for c in list {
+      a.cmds.push(c)
+    }
+    a
+  }
+
+  // What the commands under `name` have in common: "orders" for "orders list".
+  fn group(self, name: String, about: String) -> App {
+    self.add(command(name).about(about))
+  }
+
+  // What the program does without a command's name: for a program that does
+  // one thing, or that does something by default.
+  fn main(self, c: Cmd) -> App {
+    var a = self
+    let old = a.start
+    a.start = c
+    a.start.name = ""
+    a.start.summary = c.summary ?: old.summary
+    a.start.details = c.details ?: old.details
+    for e in old.examples {
+      a.start.examples.push(e)
+    }
+    for o in old.added {
+      a.start.added.push(o)
+    }
+    // Those of the program run first, and last on the way out.
+    a.start.first = old.first
+    for f in c.first {
+      a.start.first.push(f)
+    }
+    for f in old.finally {
+      a.start.finally.push(f)
+    }
+    a
+  }
+
+  // Options for every command: `Everywhere.options()`.
+  fn options(self, list: List[Opt]) -> App {
+    var a = self
+    a.start = a.start.options(list)
+    a
+  }
+
+  // Runs before every command; a failure stops there.
+  fn before(self, step: fn(Call) -> !) -> App {
+    var a = self
+    a.start = a.start.before(step)
+    a
+  }
+
+  // Runs after every command with its exit code, also when it failed.
+  fn after(self, step: fn(Call, Int) -> !) -> App {
+    var a = self
+    a.start = a.start.after(step)
+    a
+  }
+
+  // Gets a command the program doesn't know, and its arguments: to look for
+  // a plugin, as `git foo` runs `git-foo`.
+  fn otherwise(self, act: fn(List[String]) -> !) -> App {
+    var a = self
+    a.other = [act]
+    a
+  }
+
+  // ------------------------------------------------ how it looks
+
+  // Text above and below the program's help.
+  fn header(self, text: String) -> App {
+    var a = self
+    a.top = text
+    a
+  }
+
+  fn footer(self, text: String) -> App {
+    var a = self
+    a.bottom = text
+    a
+  }
+
+  // Lists "orders list" too, not only "orders".
+  fn show_all(self) -> App {
+    var a = self
+    a.whole_tree = true
+    a
+  }
+
+  // Commands by name, not in the order they were added.
+  fn sorted(self) -> App {
+    var a = self
+    a.in_order = false
+    a
+  }
+
+  // "auto" (only on a terminal, never with NO_COLOR), "always" or "never".
+  fn colors(self, when: String) -> App {
+    var a = self
+    a.color = when
+    a
+  }
+
+  fn style(self, s: Style) -> App {
+    var a = self
+    a.colors_of = s
+    a
+  }
+
+  // Exactly this many columns, whatever the terminal has.
+  fn width(self, n: Int) -> App {
+    var a = self
+    a.columns = n
+    a
+  }
+
+  // As wide as the terminal, and at most this (100; 0: no limit).
+  fn max_width(self, n: Int) -> App {
+    var a = self
+    a.most_columns = n
+    a
+  }
+
+  // Other words for the package's own texts: `cli.french()`, or a few.
+  fn words(self, texts: Map[String, String]) -> App {
+    var a = self
+    for k in texts.keys() {
+      a.texts[k] = texts[k] ?? k
+    }
+    a
+  }
+
+  // ------------------------------------------------ how it reads
+
+  // Every option can come from a variable: with "SHOP_", `--dry-run` reads
+  // SHOP_DRY_RUN.
+  fn env_prefix(self, prefix: String) -> App {
+    var a = self
+    a.prefix = prefix
+    a
+  }
+
+  // Variables that count before the environment's, for tests.
+  fn env(self, vars: Map[String, String]) -> App {
+    var a = self
+    a.vars = vars
+    a
+  }
+
+  // `--li 5` for `--limit 5` and `ord` for `orders`, when only one fits.
+  fn allow_abbreviations(self) -> App {
+    var a = self
+    a.abbreviations = true
+    a
+  }
+
+  // `--city Laval --city Quebec` is Quebec, not a mistake.
+  fn last_one_wins(self) -> App {
+    var a = self
+    a.last_wins = true
+    a
+  }
+
+  // How many letters may differ for "did you mean"; 0: never ask.
+  fn guesses(self, letters: Int) -> App {
+    var a = self
+    a.guess = letters
+    a
+  }
+
+  // How much of a wrong word an error repeats (60 letters).
+  fn longest_quote(self, letters: Int) -> App {
+    var a = self
+    a.longest = letters
+    a
+  }
+
+  // Does it ask for what's missing? "auto" (when the input is a terminal),
+  // "always" (also from a file or a pipe) or "never".
+  fn ask(self, when: String) -> App {
+    var a = self
+    a.asks = when
+    a
+  }
+
+  // How often it asks again after a wrong answer, in all (3).
+  fn ask_times(self, n: Int) -> App {
+    var a = self
+    a.tries = n
+    a
+  }
+
+  // What a test answers to the questions, in order.
+  fn answers(self, lines: List[String]) -> App {
+    var a = self
+    a.replies = lines
+    a.asks = "always"
+    a
+  }
+
+  // The option that answers a command's question: ("force", "f") for --force.
+  fn yes_option(self, long: String, short: String) -> App {
+    var a = self
+    a.yes_long = long
+    a.yes_short = short
+    a
+  }
+
+  // The most bytes an option with `from_input` reads (10,000,000).
+  fn max_input(self, bytes: Int) -> App {
+    var a = self
+    a.most_input = bytes
+    a
+  }
+
+  // The exit code of a kind of failure: exit_code("NotFound", 4). "usage" is
+  // a wrong command line's (2), "no" that of a question answered with no (1).
+  fn exit_code(self, kind: String, code: Int) -> App {
+    var a = self
+    if kind == "usage" {
+      a.wrong_code = code
+    } else if kind == "no" {
+      a.no_code = code
+    } else {
+      a.codes[kind] = code
+    }
+    a
+  }
+
+  // The date on the man pages: "2026-12-27".
+  fn dated(self, day: String) -> App {
+    var a = self
+    a.day = day
+    a
+  }
+
+  // Another name for the command that writes the shell's script; "" for none.
+  fn completion_command(self, name: String) -> App {
+    var a = self
+    a.completion_name = name
+    a
+  }
+
+  // `--help` stays, `shop help orders` goes.
+  fn without_help_command(self) -> App {
+    var a = self
+    a.help_command = false
+    a
+  }
+
+  // ================================================================ 4. running and testing
+
+  // Runs the program with its arguments, and ends it with an exit code when
+  // that isn't 0.
+  fn run(self) {
+    let code = self.call(os.args())
+    if code != 0 {
+      let leave = self.leave
+      leave(code)
+    }
+  }
+
+  // Runs one command line and gives its exit code. The program goes on.
+  fn call(self, args: List[String]) -> Int {
+    run.play(self.ready(), args)
+  }
+
+  /*
+    Runs a command line in a test, and gives what it wrote and its exit code:
+
+      let r = app().test("orders list --city Laval")
+      assert_eq(r.code, 0)
+      assert_eq(r.output, "10 orders of Laval\n")
+
+    It also checks the program itself (`problems`), and stops on a mistake.
+  */
+  fn test(self, line: String) -> Ran {
+    self.test_args(complete.split(line))
+  }
+
+  // The same, with the arguments apart.
+  fn test_args(self, args: List[String]) -> Ran {
+    let wrong = self.problems()
+    if wrong.len() > 0 {
+      panic("cli: {wrong.join("\n")}")
+    }
+    if self.replies.len() > 0 {
+      io.pretend(self.replies.join("\n") + "\n")
+    }
+    let id = term.start_capture()
+    let code = self.call(args)
+    term.end_capture()
+    Ran(code, term.captured(id, term.OUT), term.captured(id, term.ERR))
+  }
+
+  // What's wrong with the program itself: two options with one name, a rule
+  // about an option that isn't there... `test` asks for it by itself.
+  fn problems(self) -> List[String] {
+    checks.problems(self.ready())
+  }
+
+  // The help of a command ("" for the program's), as `--help` shows it.
+  fn help_of(self, name: String) -> String! {
+    let a = self.ready()
+    help.page(a, a.path_of(name), true, a.wide(), false)
+  }
+
+  // A page for `man`, in roff. "" is the program's.
+  fn man(self, name: String) -> String! {
+    let a = self.ready()
+    docs.man(a, a.path_of(name))
+  }
+
+  // Every command's man page, by file name: "shop-orders-list.1".
+  fn man_pages(self) -> Map[String, String] {
+    let a = self.ready()
+    var out: Map[String, String] = {}
+    for path in a.pages() {
+      out["{docs.page_name(a, path)}.1"] = docs.man(a, path)
+    }
+    out
+  }
+
+  // The whole program's documentation in Markdown, in one text.
+  fn markdown(self) -> String {
+    let a = self.ready()
+    var parts: List[String] = []
+    for path in a.pages() {
+      parts.push(docs.markdown(a, path))
+    }
+    parts.join("\n")
+  }
+
+  // One Markdown page for each command, by file name: "shop-orders-list.md".
+  fn markdown_pages(self) -> Map[String, String] {
+    let a = self.ready()
+    var out: Map[String, String] = {}
+    for path in a.pages() {
+      out["{docs.page_name(a, path)}.md"] = docs.markdown(a, path)
+    }
+    out
+  }
+
+  // The script that makes "bash", "zsh" or "fish" complete the program.
+  fn completion(self, shell: String) -> String! {
+    complete.script(self.name, shell)
+  }
+
+  // ------------------------------------------------ for the package's files
+
+  // The program with what every program has: help, version, completion, and
+  // the groups nobody declared.
+  fn ready(self) -> App {
+    self.is_ready ? self : run.ready(self)
+  }
+
+  fn root(self) -> Cmd {
+    self.start
+  }
+
+  fn can_ask(self) -> Bool {
+    self.asks == "always" or (self.asks == "auto" and term.can_answer())
+  }
+
+  // The commands right below `name`, hidden ones too.
+  fn children(self, name: String) -> List[Cmd] {
+    var out: List[Cmd] = []
+    for c in self.cmds {
+      if run.above(c.name) == name {
+        out.push(c)
+      }
+    }
+    out
+  }
+
+  // Every command below `name`.
+  fn below(self, name: String) -> List[Cmd] {
+    var out: List[Cmd] = []
+    for c in self.cmds {
+      if name == "" or c.name.starts_with(name + " ") {
+        out.push(c)
+      }
+    }
+    out
+  }
+
+  // The commands from the program itself to `name`.
+  fn path_of(self, name: String) -> List[Cmd]! {
+    var path = [self.start]
+    var at = ""
+    for word in name.split(" ") {
+      if word == "" {
+        continue
+      }
+      var next: List[Cmd] = []
+      for c in self.children(at) {
+        if c.word() == word or c.aliases.contains(word) {
+          next = [c]
+        }
+      }
+      if next.len() == 0 {
+        return NotFound(
+          words.say(self.texts, "there's no command :command", {"command": parse.quoted(word, self.longest)}),
+        )
+      }
+      path.push(next[0])
+      at = next[0].name
+    }
+    path
+  }
+
+  // The path of every command that help shows, the program itself first.
+  fn pages(self) -> List[List[Cmd]] {
+    var out = [[self.start]]
+    for c in self.cmds {
+      if not c.hidden {
+        match self.path_of(c.name) {
+          ok(p) -> out.push(p)
+          err(_) -> {}
+        }
+      }
+    }
+    out
+  }
+
+  fn usage_of(self, path: List[Cmd]) -> String {
+    help.usage(self, path)
+  }
+
+  fn wide(self) -> Int {
+    term.width(self.columns, self.most_columns, self.vars)
+  }
+
+  fn painted(self, to: Int) -> Bool {
+    term.wants_color(self.color, self.vars, to)
+  }
+}
+
+// What a command line did, in a test.
+type Ran {
+  code: Int
+  output: String
+  errors: String
+}
+
+// A program called `name`.
+fn app(name: String) -> App {
+  App(name: name, leave: os.exit)
+}
+
+// Every text in French, for `App.words`.
+fn french() -> Map[String, String] {
+  words.FRENCH
+}
+
+// ================================================================ 5. inside a command
+
+// The names these are kept under.
+let SOURCES = "cli.sources"
+let EXIT = "cli.exit"
+let REFUSED = "cli.refused"
+
+// Writes a line, as `print` does, and where a test can read it.
+fn line(text: String) {
+  term.write(term.OUT, text)
+}
+
+// The same in green, for good news.
+fn info(text: String) {
+  term.write(term.OUT, term.in_color(text, "info", term.OUT))
+}
+
+// On the error output, in yellow: it doesn't mix with what a program reads.
+fn warn(text: String) {
+  term.write(term.ERR, term.in_color(text, "warning", term.ERR))
+}
+
+// On the error output, in red. The command goes on: to stop, fail.
+fn alert(text: String) {
+  term.write(term.ERR, term.in_color(text, "error", term.ERR))
+}
+
+// Ends the command with this exit code, and nothing more to say.
+fn exit(code: Int) -> ! {
+  return Failed("", {EXIT: "{code}"})
+}
+
+// Ends the command with a message and this exit code.
+fn stop(message: String, code: Int) -> ! {
+  return Failed(message, {EXIT: "{code}"})
+}
+
+// Refuses the value of one option or argument, by its field's name, with the
+// arrow under it: cli.refuse("city", "there's no shop in Laval").
+fn refuse(name: String, why: String) -> ! {
+  return Invalid(why, {REFUSED: name})
+}
+
+// Where an option's value came from: "typed", "asked", "environment",
+// "default", or "" when it has none.
+fn source(name: String) -> String {
+  for one in (process.get(SOURCES) ?? "").split("\n") {
+    if one.starts_with(name + "=") {
+      return one.slice(name.len() + 1, one.len())
+    }
+  }
+  ""
+}
+
+// The codes a terminal knows: "1" is bold, "32" green, "1;31" bold red. An
+// empty one leaves the text as it is.
+type Style {
+  heading: String = "33"
+  name: String = "32"
+  value: String = "36"
+  note: String = "2"
+  error: String = "1;31"
+  warning: String = "33"
+  info: String = "32"
+}
+
+// ------------------------------------------------ 6. what they're made of
+
+// ------------------------------------------------ options
+
+/*
+  One option (`--city Laval`) or one argument (`17`). Its functions give a
+  changed copy, so they chain:
+
+    cli.option("limit").short("n").int().default("10").between(1, 100)
+*/
+type Opt {
+  // The name the code reads it by: a field's name.
+  name: String
+
+  // After the two dashes; empty for an argument.
+  long: String = ""
+  short: String = ""
+  aliases: List[String] = []
+  positional: Bool = false
+
+  about: String = ""
+  details: String = ""
+  // What stands for the value in help: `<city>`.
+  value: String = ""
+  heading: String = ""
+  hidden: Bool = false
+  deprecated: String = ""
+
+  // String, Int, Float, Decimal, Bool, Time or Duration.
+  kind: String = "String"
+  // "file", "folder" or "size", for a String or an Int.
+  form: String = ""
+  extensions: List[String] = []
+  many: Bool = false
+  pairs: Bool = false
+  count: Bool = false
+  negate: Bool = false
+  secret: Bool = false
+  hide_default: Bool = false
+
+  // The default, as text: one item, or several for a list.
+  fallback: List[String] = []
+  env: String = ""
+  required: Bool = false
+  // The question when it's missing, and whether `-` reads the input.
+  ask: String = ""
+  from_input: Bool = false
+
+  choices: List[String] = []
+  any_case: Bool = false
+  min: Decimal? = none
+  max: Decimal? = none
+  min_items: Int = 0
+  max_items: Int = 0
+
+  // How many words follow it: 1, a fixed number, or 0 for all of them.
+  take: Int = 1
+  separator: String = ""
+  // The value of `--color` written without one.
+  when_alone: String = ""
+  // Its value may start with a dash: `--args --fast`.
+  dash_values: Bool = false
+  last_wins: Bool = false
+
+  needs: List[String] = []
+  excludes: List[String] = []
+  required_if: List[String] = []
+  required_unless: List[String] = []
+
+  // An option of every command below the one that declares it.
+  everywhere: Bool = false
+  // An argument that takes everything after it, dashes included...
+  rest: Bool = false
+  // ...or only what comes after `--`.
+  last: Bool = false
+
+  // The command's type it belongs to. For the options of another type held
+  // in one of its fields: that field, and that type.
+  owner: String = ""
+  place: String = ""
+  origin: String = ""
+
+  // Help for people: what it does, in a line.
+  fn help(self, text: String) -> Opt {
+    var o = self
+    o.about = text
+    o
+  }
+
+  // One letter: `-c`.
+  fn short_name(self, letter: String) -> Opt {
+    var o = self
+    o.short = letter
+    o
+  }
+
+  // Other names that work too.
+  fn alias(self, name: String) -> Opt {
+    var o = self
+    o.aliases.push(name)
+    o
+  }
+
+  // What it holds; without one of these, text.
+  fn int(self) -> Opt {
+    self.of("Int")
+  }
+
+  fn float(self) -> Opt {
+    self.of("Float")
+  }
+
+  fn decimal(self) -> Opt {
+    self.of("Decimal")
+  }
+
+  fn time(self) -> Opt {
+    self.of("Time")
+  }
+
+  fn duration(self) -> Opt {
+    self.of("Duration")
+  }
+
+  // `--json`, without a value.
+  fn bool(self) -> Opt {
+    self.of("Bool")
+  }
+
+  // `-vvv` is 3.
+  fn counted(self) -> Opt {
+    var o = self.of("Int")
+    o.count = true
+    o
+  }
+
+  private fn of(self, kind: String) -> Opt {
+    var o = self
+    o.kind = kind
+    o
+  }
+
+  // Several values: `--tag a --tag b`.
+  fn list(self) -> Opt {
+    var o = self
+    o.many = true
+    o
+  }
+
+  fn default(self, text: String) -> Opt {
+    var o = self
+    o.fallback = [text]
+    o
+  }
+
+  // The environment variable it's read from when it isn't typed.
+  fn from_env(self, variable: String) -> Opt {
+    var o = self
+    o.env = variable
+    o
+  }
+
+  fn must(self) -> Opt {
+    var o = self
+    o.required = true
+    o
+  }
+
+  // It must be there; when it isn't, and somebody can answer, asks for it.
+  fn asking(self, question: String) -> Opt {
+    var o = self.must()
+    o.ask = question
+    o
+  }
+
+  fn one_of(self, choices: List[String]) -> Opt {
+    var o = self
+    o.choices = choices
+    o
+  }
+
+  fn between(self, min: Decimal, max: Decimal) -> Opt {
+    var o = self
+    o.min = min
+    o.max = max
+    o
+  }
+
+  // `--city`, or `<id>` for an argument.
+  fn label(self) -> String {
+    if self.positional {
+      return "<{self.shown()}>"
+    }
+    self.long == "" ? "-{self.short}" : "--{self.long}"
+  }
+
+  // The word that stands for its value.
+  fn shown(self) -> String {
+    if self.value != "" {
+      return self.value
+    }
+    if self.positional {
+      return self.name.replace("_", "-")
+    }
+    if self.pairs {
+      return "name=value"
+    }
+    if self.form != "" {
+      return self.form
+    }
+    match self.kind {
+      "Int" -> "number"
+      "Float" -> "number"
+      "Decimal" -> "number"
+      "Time" -> "date"
+      "Duration" -> "time"
+      _ -> {
+        let words = (self.long ?: self.short).split("-")
+        words.last() ?? ""
+      }
+    }
+  }
+
+  // Is `<city>` all there is to say about its value?
+  fn names_it(self) -> Bool {
+    self.kind == "String" and not self.pairs and self.choices.len() == 0
+  }
+
+  // Does something have to follow it?
+  fn takes_value(self) -> Bool {
+    self.kind != "Bool" and not self.count
+  }
+
+  // Is this one of the names it goes by?
+  fn called(self, name: String) -> Bool {
+    self.name == name or (self.long != "" and self.long == name) or (self.short != "" and self.short == name)
+  }
+}
+
+// ------------------------------------------------ commands
+
+/*
+  One command. `name` is its whole path, "orders list". Its functions give a
+  changed copy, so they chain.
+*/
+type Cmd {
+  name: String
+  summary: String = ""
+  details: String = ""
+  examples: List[String] = []
+  aliases: List[String] = []
+  heading: String = ""
+  usage: String = ""
+  hidden: Bool = false
+  deprecated: String = ""
+
+  // Gives everything typed after the name to the last argument, as it is.
+  raw: Bool = false
+  // The question before it runs, and the option that answers it.
+  confirm: String = ""
+  yes: List[Opt] = []
+
+  // Names of options, separated by spaces: at most one, at least one, or
+  // all of them or none.
+  at_most_one: List[String] = []
+  at_least_one: List[String] = []
+  together: List[String] = []
+
+  // Its options are only worked out for the command somebody runs.
+  made: List[fn() -> List[Opt]] = []
+  added: List[Opt] = []
+  // What it does; empty for a command that only holds others.
+  act: List[fn(Values) -> !] = []
+
+  first: List[fn(Call) -> !] = []
+  finally: List[fn(Call, Int) -> !] = []
+  completers: List[Completer] = []
+
+  // One line for help.
+  fn about(self, text: String) -> Cmd {
+    var c = self
+    c.summary = text
+    c
+  }
+
+  // More, for `--help`, the man page and the Markdown page.
+  fn more(self, text: String) -> Cmd {
+    var c = self
+    c.details = text
+    c
+  }
+
+  // `shop orders list --city Laval  # only the orders of Laval`
+  fn example(self, line: String) -> Cmd {
+    var c = self
+    c.examples.push(line)
+    c
+  }
+
+  // Another name for its last word.
+  fn alias(self, name: String) -> Cmd {
+    var c = self
+    c.aliases.push(name)
+    c
+  }
+
+  // The heading it goes under in the list of commands.
+  fn under(self, heading: String) -> Cmd {
+    var c = self
+    c.heading = heading
+    c
+  }
+
+  // Works, but isn't in help.
+  fn hide(self) -> Cmd {
+    var c = self
+    c.hidden = true
+    c
+  }
+
+  // Works, and says on the error output what to use instead.
+  fn deprecate(self, instead: String) -> Cmd {
+    var c = self
+    c.deprecated = instead
+    c
+  }
+
+  fn option(self, o: Opt) -> Cmd {
+    var c = self
+    c.added.push(o)
+    c
+  }
+
+  fn argument(self, o: Opt) -> Cmd {
+    self.option(o)
+  }
+
+  // Options for this command and every one below it: `Shared.options()`.
+  fn options(self, list: List[Opt]) -> Cmd {
+    var c = self
+    for one in list {
+      var o = one
+      o.everywhere = true
+      c.added.push(o)
+    }
+    c
+  }
+
+  // What it does, for a command made without a type.
+  fn run(self, act: fn(Values) -> !) -> Cmd {
+    var c = self
+    c.act = [act]
+    c
+  }
+
+  // Asks before it runs: "Delete order :id?", with the values typed. `--yes`
+  // answers it, for a script.
+  fn ask_first(self, question: String) -> Cmd {
+    var c = self
+    c.confirm = question
+    c
+  }
+
+  // Runs before it, and before every command below it. A failure stops there.
+  fn before(self, step: fn(Call) -> !) -> Cmd {
+    var c = self
+    c.first.push(step)
+    c
+  }
+
+  // Runs after it with its exit code, also when it failed.
+  fn after(self, step: fn(Call, Int) -> !) -> Cmd {
+    var c = self
+    c.finally.push(step)
+    c
+  }
+
+  // What the shell offers for a value: the function gets what's typed so
+  // far. `"value\tdescription"` shows a description beside it.
+  fn complete(self, name: String, give: fn(String) -> List[String]) -> Cmd {
+    var c = self
+    c.completers.push(Completer(name, give))
+    c
+  }
+
+  // Every option and argument it declares.
+  fn opts(self) -> List[Opt] {
+    var out: List[Opt] = []
+    for make in self.made {
+      for o in make() {
+        out.push(o)
+      }
+    }
+    for o in self.added {
+      out.push(o)
+    }
+    for o in self.yes {
+      // `-y` may be another option's.
+      var own = o
+      for other in out {
+        if other.short == o.short or other.aliases.contains(o.short) {
+          own.short = ""
+        }
+      }
+      out.push(own)
+    }
+    out
+  }
+
+  // The last word of its name.
+  fn word(self) -> String {
+    let words = self.name.split(" ")
+    words.last() ?? ""
+  }
+}
+
+type Completer {
+  name: String
+  give: fn(String) -> List[String]
+}
+
+// ------------------------------------------------ values
+
+// What one option got: its texts, where they came from, and which words of
+// the command line they were (to point at them in a message).
+type Found {
+  texts: List[String] = []
+  source: String = ""
+  at: List[Int] = []
+}
+
+/*
+  What a command got, by the names of its options and arguments. A type with
+  `#[Command]` has them in its fields; this is for commands made without one,
+  and for hooks.
+*/
+type Values {
+  opts: List[Opt]
+  found: List[Found]
+
+  private fn place_of(self, name: String) -> Int {
+    for i in 0..self.opts.len() {
+      if self.opts[i].called(name) {
+        return i
+      }
+    }
+    panic("cli: there is no option or argument `{name}` here")
+  }
+
+  // Every value it has: typed, from the environment, or the default.
+  fn list(self, name: String) -> List[String] {
+    self.found[self.place_of(name)].texts
+  }
+
+  fn text(self, name: String) -> String? {
+    self.list(name).last()
+  }
+
+  fn int(self, name: String) -> Int? {
+    match self.text(name) {
+      some(t) -> t.to_int()
+      none -> none
+    }
+  }
+
+  fn float(self, name: String) -> Float? {
+    match self.text(name) {
+      some(t) -> t.to_float()
+      none -> none
+    }
+  }
+
+  fn decimal(self, name: String) -> Decimal? {
+    match self.text(name) {
+      some(t) -> t.to_decimal()
+      none -> none
+    }
+  }
+
+  // Is this switch on?
+  fn on(self, name: String) -> Bool {
+    (self.text(name) ?? "") == "true"
+  }
+
+  // "typed", "environment", "default", or "" when it has no value.
+  fn source(self, name: String) -> String {
+    self.found[self.place_of(name)].source
+  }
+
+  // The fields of the type `owner` as JSON, to fill it. A field that got
+  // nothing is left out, and has its default.
+  fn json_of(self, owner: String) -> String {
+    var parts: List[String] = []
+    var inside: Map[String, List[String]] = {}
+    for i in 0..self.opts.len() {
+      let o = self.opts[i]
+      let shared = o.origin == owner
+      if o.owner != owner and not shared {
+        continue
+      }
+      match json_value(o, self.found[i]) {
+        some(v) -> {
+          let part = "{json.encode(o.name)}:{v}"
+          if o.place == "" or shared {
+            parts.push(part)
+          } else {
+            var held = inside[o.place] ?? []
+            held.push(part)
+            inside[o.place] = held
+          }
+        }
+        none -> {}
+      }
+    }
+    for place in inside.keys() {
+      parts.push("{json.encode(place)}:\{{(inside[place] ?? []).join(",")}\}")
+    }
+    "\{{parts.join(",")}\}"
+  }
+}
+
+// One value as JSON, or none when the field's default says it.
+private fn json_value(o: Opt, f: Found) -> String? {
+  if f.source == "" or (f.source == "default" and o.place == "") {
+    // These need no default in the type to be left out.
+    if o.fallback.len() == 0 {
+      if o.pairs {
+        return "\{\}"
+      }
+      if o.many {
+        return "[]"
+      }
+      if o.kind == "Bool" {
+        return "false"
+      }
+      if o.count {
+        return "0"
+      }
+    }
+    return none
+  }
+  if o.pairs {
+    var parts: List[String] = []
+    for t in f.texts {
+      let at = t.find("=") ?? 0
+      parts.push("{json.encode(t.slice(0, at))}:{json_item(o.kind, t.slice(at + 1, t.len()))}")
+    }
+    return "\{{parts.join(",")}\}"
+  }
+  if o.many {
+    var parts: List[String] = []
+    for t in f.texts {
+      parts.push(json_item(o.kind, t))
+    }
+    return "[{parts.join(",")}]"
+  }
+  json_item(o.kind, f.texts.last() ?? "")
+}
+
+// The texts are in their final form here (values.bx): a number reads as one.
+private fn json_item(kind: String, text: String) -> String {
+  match kind {
+    "String" -> json.encode(text)
+    "Time" -> json.encode(text)
+    "Duration" -> "\{\"ns\":{text}\}"
+    _ -> text
+  }
+}
+
+// ------------------------------------------------ hooks
+
+// What `before` and `after` get.
+type Call {
+  // "orders list"
+  command: String
+  // As typed, without the program's name.
+  args: List[String]
+  values: Values
+}

@@ -1,0 +1,184 @@
+/*
+  docs.bx: the program's help as pages for `man` (roff) and in Markdown, made
+  from the same lists as --help.
+*/
+
+import cli.{Cmd}
+import help
+import run
+import words.{say}
+
+// "shop-orders-list", the name of a command's page.
+fn page_name(app: cli.App, path: List[Cmd]) -> String {
+  help.full_name(app, path[path.len() - 1]).replace(" ", "-")
+}
+
+// ================================================================ man
+
+fn man(app: cli.App, path: List[Cmd]) -> String {
+  let c = path[path.len() - 1]
+  let name = page_name(app, path)
+  let version = "{app.name} {app.number}".trim()
+  var out = [
+    ".TH \"{roff(name.upper())}\" \"1\" \"{app.day}\" \"{roff(version)}\"",
+    ".SH {title(app, "Name")}",
+    "{roff(name)} \\- {text_line(c.summary ?: name)}",
+    ".SH {title(app, "Usage")}",
+    text_line(help.usage(app, path)),
+  ]
+  if c.details != "" or c.deprecated != "" {
+    out.push(".SH {title(app, "Description")}")
+    if c.deprecated != "" {
+      out.push(paragraph(say(app.texts, "deprecated: :instead", {"instead": c.deprecated})))
+    }
+    out.push(paragraph(c.details))
+  }
+
+  for s in help.sections_of(app, path) {
+    out.push(".SH \"{roff(s.title.upper())}\"")
+    for r in s.rows {
+      out.push(".TP")
+      let names = r.names == "" ? "" : "\\fB{roff(r.names.trim())}\\fR"
+      out.push(names + roff(r.value))
+      out.push(paragraph(with_notes(r)))
+    }
+  }
+
+  if c.examples.len() > 0 {
+    out.push(".SH {title(app, "Examples")}")
+    var parts: List[String] = []
+    for e in help.examples(c.examples) {
+      if e.note != "" {
+        parts.push("{text_line(e.note)}:")
+      }
+      parts.push(".nf\n.RS\n{text_line(e.line)}\n.RE\n.fi")
+    }
+    out.push(parts.join("\n.PP\n"))
+  }
+
+  let near = neighbours(app, path)
+  if near.len() > 0 {
+    out.push(".SH \"{roff(say(app.texts, "See also", {}).upper())}\"")
+    var names: List[String] = []
+    for n in near {
+      names.push("\\fB{roff(n.replace(" ", "-"))}\\fR(1)")
+    }
+    out.push(names.join(", "))
+  }
+  out.join("\n") + "\n"
+}
+
+private fn title(app: cli.App, key: String) -> String {
+  "\"{roff(say(app.texts, key, {}).upper())}\""
+}
+
+private fn with_notes(r: help.Row) -> String {
+  var parts: List[String] = []
+  for n in r.notes {
+    parts.push("[{n}]")
+  }
+  let lines = r.text.split("\n")
+  let first = "{lines[0]} {parts.join(" ")}".trim()
+  "{first}\n{lines.slice(1, lines.len()).join("\n")}".trim()
+}
+
+// Text for roff: `\` and `-` mean something there.
+private fn roff(text: String) -> String {
+  text.replace("\\", "\\e").replace("-", "\\-").replace("\"", "\\(dq")
+}
+
+// A line that starts with a dot or a quote would be an order to roff.
+private fn text_line(text: String) -> String {
+  let safe = roff(text)
+  safe.starts_with(".") or safe.starts_with("'") ? "\\&" + safe : safe
+}
+
+// Lines of text; an empty one starts a new paragraph, and one that starts
+// with a space is kept as it is.
+private fn paragraph(text: String) -> String {
+  var out: List[String] = []
+  for line in text.split("\n") {
+    if line.trim() == "" {
+      if out.len() > 0 {
+        out.push(".sp")
+      }
+    } else if line.starts_with(" ") {
+      if (out.last() ?? "") != ".sp" {
+        out.push(".br")
+      }
+      out.push("\\&{roff(line)}\n.br")
+    } else {
+      out.push(text_line(line))
+    }
+  }
+  out.join("\n")
+}
+
+// The pages of the command above, and of those right below.
+private fn neighbours(app: cli.App, path: List[Cmd]) -> List[String] {
+  let c = path[path.len() - 1]
+  var out: List[String] = []
+  if path.len() > 1 {
+    out.push("{app.name} {run.above(c.name)}".trim())
+  }
+  for one in app.children(c.name) {
+    if not one.hidden {
+      out.push(help.full_name(app, one))
+    }
+  }
+  out
+}
+
+// ================================================================ Markdown
+
+fn markdown(app: cli.App, path: List[Cmd]) -> String {
+  let c = path[path.len() - 1]
+  var out = [(path.len() == 1 ? "# " : "## ") + help.full_name(app, c)]
+  if c.summary != "" {
+    out.push(plain(c.summary))
+  }
+  if c.deprecated != "" {
+    let text = say(app.texts, "deprecated: :instead", {"instead": c.deprecated})
+    out.push("**{plain(text)}**")
+  }
+  if c.details != "" {
+    out.push(c.details)
+  }
+  out.push("```sh\n{help.usage(app, path)}\n```")
+
+  for s in help.sections_of(app, path) {
+    var rows = ["| {plain(s.title)} | |\n|---|---|"]
+    for r in s.rows {
+      let name = "{r.names.trim()}{r.value}".trim()
+      rows.push("| {code(name)} | {plain(with_notes(r))} |")
+    }
+    out.push(rows.join("\n"))
+  }
+
+  if c.examples.len() > 0 {
+    out.push("**{plain(say(app.texts, "Examples", {}))}**")
+    var lines: List[String] = []
+    for e in help.examples(c.examples) {
+      if e.note != "" {
+        lines.push("# {e.note}")
+      }
+      lines.push(e.line)
+    }
+    out.push("```sh\n{lines.join("\n")}\n```")
+  }
+  out.join("\n\n") + "\n"
+}
+
+// `...` in a table, where a | would end the cell.
+private fn code(text: String) -> String {
+  "`{text.replace("|", "\\|")}`"
+}
+
+// Text in Markdown that stays as it is.
+private fn plain(text: String) -> String {
+  var out = text.replace("\\", "\\\\")
+  for c in ["|", "<", "*", "_", "`", "["] {
+    out = out.replace(c, "\\" + c)
+  }
+  out.replace("\n", "<br>")
+}

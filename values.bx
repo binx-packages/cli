@@ -1,0 +1,316 @@
+/*
+  values.bx: from the text somebody typed to a value: is it a number, a date,
+  one of the choices, in the range? Gives the text in its final form (a size
+  in bytes, a length of time in nanoseconds), ready for the type's field.
+*/
+
+import time
+import cli.{Opt}
+import words.{say}
+
+// ================================================================ one value
+
+// `text` as option `o` reads it, or none when it isn't one of its values.
+fn read(o: Opt, text: String) -> String? {
+  if o.pairs {
+    let at = text.find("=") ?? 0
+    if at == 0 {
+      return none
+    }
+    return match read_kind(o, text.slice(at + 1, text.len())) {
+      some(v) -> text.slice(0, at + 1) + v
+      none -> none
+    }
+  }
+  if o.choices.len() > 0 {
+    for c in o.choices {
+      if c == text or (o.any_case and c.lower() == text.lower()) {
+        return read_kind(o, c)
+      }
+    }
+    return none
+  }
+  read_kind(o, text)
+}
+
+private fn read_kind(o: Opt, text: String) -> String? {
+  // BinX reads " 7" as 7; here a space is a mistake in the quotes.
+  if o.kind != "String" and text != text.trim() {
+    return none
+  }
+  match o.kind {
+    "Int" -> {
+      let n = if o.form == "size" { size(text) } else { text.to_int() }
+      match n {
+        some(v) -> in_range(o, v.to_decimal()) ? "{v}" : none
+        none -> none
+      }
+    }
+    "Float" -> match text.to_float() {
+      some(v) -> float_in_range(o, v) ? "{v}" : none
+      none -> none
+    }
+    "Decimal" -> match text.to_decimal() {
+      some(v) -> in_range(o, v) ? "{v}" : none
+      none -> none
+    }
+    "Bool" -> switch_value(text)
+    "Time" -> match time.parse(text) {
+      ok(t) -> t.iso()
+      err(_) -> none
+    }
+    "Duration" -> match length_of_time(text) {
+      some(ns) -> "{ns}"
+      none -> none
+    }
+    _ -> text
+  }
+}
+
+private fn in_range(o: Opt, v: Decimal) -> Bool {
+  v >= (o.min ?? v) and v <= (o.max ?? v)
+}
+
+// `to_float` never gives NaN or infinity, so neither gets here.
+private fn float_in_range(o: Opt, v: Float) -> Bool {
+  let low = match o.min {
+    some(d) -> d.to_float()
+    none -> v
+  }
+  let high = match o.max {
+    some(d) -> d.to_float()
+    none -> v
+  }
+  v >= low and v <= high
+}
+
+// "true" or "false" for the words people write.
+private fn switch_value(text: String) -> String? {
+  match text.lower() {
+    "true" -> "true"
+    "yes" -> "true"
+    "on" -> "true"
+    "1" -> "true"
+    "false" -> "false"
+    "no" -> "false"
+    "off" -> "false"
+    "0" -> "false"
+    _ -> none
+  }
+}
+
+// ================================================================ sizes and lengths of time
+
+// The most an Int holds, to compare with before a multiplication.
+let MOST: Decimal = 9223372036854775807
+
+// More digits than any size or length of time needs.
+let MOST_DIGITS = 19
+
+// "512", "10MB" (10 million bytes) or "10MiB" (10 x 1024 x 1024), in bytes.
+fn size(text: String) -> Int? {
+  let split = digits_end(text, 0)
+  let unit: Decimal? = match text.slice(split, text.len()).trim().lower() {
+    "" -> 1
+    "b" -> 1
+    "k" -> 1000
+    "kb" -> 1000
+    "kib" -> 1024
+    "m" -> 1000000
+    "mb" -> 1000000
+    "mib" -> 1048576
+    "g" -> 1000000000
+    "gb" -> 1000000000
+    "gib" -> 1073741824
+    "t" -> 1000000000000
+    "tb" -> 1000000000000
+    "tib" -> 1099511627776
+    _ -> none
+  }
+  match unit {
+    some(u) -> times(text.slice(0, split), u)
+    none -> none
+  }
+}
+
+// "1h30m", "90s", "1.5h" or "2d", in nanoseconds, as Go writes them, with
+// days and weeks too.
+fn length_of_time(text: String) -> Int? {
+  let minus = text.starts_with("-")
+  var at = minus ? 1 : 0
+  var total: Decimal = 0
+  var read_one = false
+  while at < text.len() {
+    let split = digits_end(text, at)
+    var end = split
+    while end < text.len() and digits_end(text, end) == end {
+      end += 1
+    }
+    let unit: Decimal? = match text.slice(split, end) {
+      "ns" -> 1
+      "us" -> 1000
+      "µs" -> 1000
+      "ms" -> 1000000
+      "s" -> 1000000000
+      "m" -> 60000000000
+      "h" -> 3600000000000
+      "d" -> 86400000000000
+      "w" -> 604800000000000
+      _ -> none
+    }
+    let u = unit ?? 0
+    if u == 0 {
+      return none
+    }
+    match times(text.slice(at, split), u) {
+      some(ns) -> total += ns.to_decimal()
+      none -> return none
+    }
+    if total > MOST {
+      return none
+    }
+    read_one = true
+    at = end
+  }
+  if not read_one {
+    return none
+  }
+  let whole = total.to_int() ?? 0
+  minus ? -whole : whole
+}
+
+// Where the digits (and the point) that start at `from` end.
+private fn digits_end(text: String, from: Int) -> Int {
+  var i = from
+  while i < text.len() and ((text.byte(i) >= 48 and text.byte(i) <= 57) or text.byte(i) == 46) {
+    i += 1
+  }
+  i
+}
+
+private fn times(number: String, unit: Decimal) -> Int? {
+  if number.len() > MOST_DIGITS {
+    return none
+  }
+  match number.to_decimal() {
+    some(n) -> {
+      let v = n * unit
+      v > MOST ? none : v.to_int()
+    }
+    none -> none
+  }
+}
+
+// A length of time as people write it: 5400000000000 is "1h30m".
+fn time_text(ns: Int) -> String {
+  if ns == 0 {
+    return "0s"
+  }
+  var out = ns < 0 ? "-" : ""
+  var left = ns
+  let units = ["d", "h", "m", "s", "ms", "us", "ns"]
+  let sizes = [86400000000000, 3600000000000, 60000000000, 1000000000, 1000000, 1000, 1]
+  for i in 0..units.len() {
+    let n = left / sizes[i]
+    left = left % sizes[i]
+    if n != 0 {
+      out += "{n < 0 ? -n : n}{units[i]}"
+    }
+  }
+  out
+}
+
+// ================================================================ what it takes, in words
+
+// "a whole number from 1 to 100", "open, paid or shipped".
+fn what(o: Opt, words: Map[String, String]) -> String {
+  if o.pairs {
+    return say(words, "a name and a value, like :example", {"example": example(o)})
+  }
+  if o.choices.len() > 0 {
+    return either(o.choices, words)
+  }
+  let kind = match o.kind {
+    "Int" -> o.form == "size" ? "a size, like :example" : "a whole number"
+    "Float" -> "a number"
+    "Decimal" -> "a number"
+    "Bool" -> "true or false"
+    "Time" -> "a date, like :example"
+    "Duration" -> "a length of time, like :example"
+    _ -> "a value"
+  }
+  let base = say(words, kind, {"example": example(o)})
+  let min = match o.min {
+    some(d) -> "{d}"
+    none -> ""
+  }
+  let max = match o.max {
+    some(d) -> "{d}"
+    none -> ""
+  }
+  if min == "" and max == "" {
+    return base
+  }
+  let key = if max == "" {
+    ":what from :min up"
+  } else if min == "" {
+    ":what up to :max"
+  } else {
+    ":what from :min to :max"
+  }
+  say(words, key, {"what": base, "min": min, "max": max})
+}
+
+// "a, b or c"
+fn either(names: List[String], words: Map[String, String]) -> String {
+  let last = names.last() ?? ""
+  if names.len() < 2 {
+    return last
+  }
+  names.slice(0, names.len() - 1).join(say(words, ", ", {})) + say(words, " or ", {}) + last
+}
+
+// A value it would take, to show how it's written.
+fn example(o: Opt) -> String {
+  if o.choices.len() > 0 {
+    return o.choices[0]
+  }
+  if o.pairs {
+    return "city=Laval"
+  }
+  let own = o.fallback.first() ?? ""
+  if own != "" and not o.secret {
+    return shown(o, own)
+  }
+  match o.kind {
+    "Int" -> o.form == "size" ? "10MB" : bound(o, "10")
+    "Float" -> bound(o, "1.5")
+    "Decimal" -> bound(o, "19.90")
+    "Bool" -> "true"
+    "Time" -> "2026-12-17"
+    "Duration" -> "1h30m"
+    _ -> ""
+  }
+}
+
+// The lowest value it takes, or the highest, or `other`.
+private fn bound(o: Opt, other: String) -> String {
+  match o.min {
+    some(d) -> "{d}"
+    none -> match o.max {
+      some(d) -> "{d}"
+      none -> other
+    }
+  }
+}
+
+// A default as people would type it.
+fn shown(o: Opt, text: String) -> String {
+  if o.kind == "Duration" {
+    return time_text(text.to_int() ?? 0)
+  }
+  if o.kind == "Time" and text.ends_with("T00:00:00Z") {
+    return text.slice(0, 10)
+  }
+  text
+}

@@ -1,0 +1,1192 @@
+/*
+  parse.bx: reads a command line, one word at a time, into the command to run
+  and the values of its options and arguments, or into the first thing that's
+  wrong with it and where.
+
+    var r = parse.reader(app)
+    r.read(["orders", "list", "--city", "Laval"])
+
+  The shell completion (complete.bx) reads with it too, up to the word that's
+  being typed.
+*/
+
+import cli.{Cmd, Found, Opt, Values}
+import term
+import values
+import words.{say}
+
+// The names of the two options every program has.
+let HELP = "cli.help"
+let VERSION = "cli.version"
+let YES = "cli.yes"
+
+// ================================================================ what can be wrong
+
+// What's wrong, how to put it right, and where it is: `size` columns of the
+// word `at`, from the byte `from`. -1 when it isn't about a word.
+type Problem {
+  text: String
+  help: String
+  at: Int
+  from: Int
+  size: Int
+}
+
+// ================================================================ the reader
+
+type Reader {
+  app: cli.App
+  // The commands from the program itself to the one named so far.
+  path: List[Cmd] = []
+
+  // Every option seen on the way, and what each got. `live` are those the
+  // last command takes.
+  opts: List[Opt] = []
+  found: List[Found] = []
+  live: List[Int] = []
+  longs: Map[String, Int] = {}
+  offs: Map[String, Int] = {}
+  shorts: Map[String, Int] = {}
+
+  // The arguments, and those after `--` when one asks for them apart.
+  words: List[String] = []
+  words_at: List[Int] = []
+  tail: List[String] = []
+  tail_at: List[Int] = []
+
+  // The option that waits for its value, and how many values it still takes
+  // (0: all there are).
+  waiting: Int = -1
+  left: Int = 0
+  // From here on, a dash means nothing.
+  plain: Bool = false
+  after_dashes: Bool = false
+
+  // The words that hold a secret, never to be repeated.
+  secret_at: List[Int] = []
+
+  // A command the program doesn't know, for `App.otherwise`.
+  foreign: List[String] = []
+  is_foreign: Bool = false
+
+  help: Bool = false
+  version: Bool = false
+  wrong: List[Problem] = []
+
+  // The command named so far.
+  fn cmd(self) -> Cmd {
+    self.path[self.path.len() - 1]
+  }
+
+  fn values(self) -> Values {
+    Values(self.opts, self.found)
+  }
+
+  // Is there nothing more to read?
+  fn done(self) -> Bool {
+    self.wrong.len() > 0 or self.help or self.version
+  }
+
+  // Reads a whole command line, and checks it.
+  var fn read(self, args: List[String]) {
+    for i in 0..args.len() {
+      self.step(i, args[i])
+    }
+    if not self.done() and not self.is_foreign {
+      self.finish(args.len())
+    }
+  }
+
+  // Goes into the command `cmd`: its options count from here, and those of
+  // the one before no longer do, except the ones for every command below.
+  var fn enter(self, cmd: Cmd) {
+    self.path.push(cmd)
+    let before = self.live
+    self.live = []
+    self.longs = {}
+    self.offs = {}
+    self.shorts = {}
+    for o in cmd.opts() {
+      self.live.push(self.opts.len())
+      if self.app.prefix == "" {
+        self.opts.push(o)
+      } else {
+        var kept = o
+        kept.env = env_of(self.app, o)
+        self.opts.push(kept)
+      }
+      self.found.push(Found())
+    }
+    for i in before {
+      if self.opts[i].everywhere {
+        self.live.push(i)
+      }
+    }
+    // The nearest one wins a name that two of them have.
+    for i in self.live {
+      self.name_it(i)
+    }
+    if cmd.raw {
+      self.plain = true
+    }
+  }
+
+  private var fn name_it(self, i: Int) {
+    let o = self.opts[i]
+    if o.positional {
+      return
+    }
+    var names = o.aliases
+    names.push(o.long)
+    names.push(o.short)
+    for n in names {
+      if n == "" {
+        continue
+      }
+      if term.char_size(n, 0) == n.len() {
+        if not self.shorts.has(n) {
+          self.shorts[n] = i
+        }
+      } else if not self.longs.has(n) {
+        self.longs[n] = i
+      }
+    }
+    if turns_off(o) and not self.offs.has("no-" + o.long) {
+      self.offs["no-" + o.long] = i
+    }
+  }
+
+  // ------------------------------------------------ one word
+
+  // Reads the word `arg`, number `i` of the command line.
+  var fn step(self, i: Int, arg: String) {
+    if self.done() {
+      return
+    }
+    if self.is_foreign {
+      self.foreign.push(arg)
+      return
+    }
+    if self.waiting >= 0 {
+      let o = self.waiting
+      if not self.looks_like_option(self.opts[o], arg) {
+        self.take(o, arg, i, 0)
+        self.left -= 1
+        if self.left == 0 {
+          self.waiting = -1
+        }
+        return
+      }
+      if self.opts[o].take != 0 or self.left == 0 {
+        self.no_value(o, i, self.is_option(arg) ? "" : arg)
+        return
+      }
+      self.waiting = -1
+    }
+
+    if self.plain {
+      self.add_word(i, arg)
+    } else if arg == "--" {
+      self.plain = true
+      self.after_dashes = true
+    } else if arg.starts_with("--") {
+      self.long(i, arg)
+    } else if arg.starts_with("-") and arg.len() > 1 and not self.is_number(arg) {
+      self.short(i, arg)
+    } else {
+      self.word(i, arg)
+    }
+  }
+
+  // Can't this be the value of `o`? A word with a dash in front is most likely
+  // an option, maybe misspelled, unless `o` says its values may have one.
+  private fn looks_like_option(self, o: Opt, arg: String) -> Bool {
+    if o.dash_values {
+      return o.take == 0 and self.is_option(arg)
+    }
+    arg.starts_with("-") and arg != "-" and not self.is_number(arg)
+  }
+
+  // Is this an option the command has?
+  private fn is_option(self, arg: String) -> Bool {
+    if self.plain or not arg.starts_with("-") or arg == "-" or self.is_number(arg) {
+      return false
+    }
+    if arg.starts_with("--") {
+      let name = arg.slice(2, arg.find("=") ?? arg.len())
+      return name == "" or self.longs.has(name) or self.offs.has(name)
+    }
+    self.shorts.has(arg.slice(1, 1 + term.char_size(arg, 1)))
+  }
+
+  // -5 and -1.5 are numbers, unless there's an option `-5`.
+  private fn is_number(self, arg: String) -> Bool {
+    match arg.to_float() {
+      some(_) -> arg.len() > 1 and not self.shorts.has(arg.slice(1, 2))
+      none -> false
+    }
+  }
+
+  // `--city Laval`, `--city=Laval`, `--json`, `--no-color`
+  private var fn long(self, i: Int, arg: String) {
+    let eq = arg.find("=") ?? arg.len()
+    var name = arg.slice(2, eq)
+    if self.app.abbreviations and not self.longs.has(name) and not self.offs.has(name) {
+      let near = starting(self.long_names(), name)
+      if near.len() > 1 {
+        self.fail(
+          say(
+            self.app.texts,
+            ":option could be :options",
+            { "option": "--" + name, "options": values.either(dashed(near), self.app.texts) },
+          ),
+          "",
+          i,
+          0,
+          eq,
+        )
+        return
+      }
+      name = near.first() ?? name
+    }
+
+    match self.longs[name] {
+      some(o) -> if eq < arg.len() {
+        self.give(o, arg.slice(eq + 1, arg.len()), i, eq + 1)
+      } else {
+        self.alone(o, i, arg)
+      }
+      none -> match self.offs[name] {
+        some(o) -> if eq < arg.len() {
+          self.fail(
+            say(self.app.texts, ":option is a switch: it takes no value", {"option": "--" + name}),
+            "",
+            i,
+            eq,
+            arg.len() - eq,
+          )
+        } else {
+          self.set(o, "false", i, 0, arg.len())
+        }
+        none -> self.unknown(i, 0, eq, "--" + name)
+      }
+    }
+  }
+
+  // `-c Laval`, `-cLaval`, `-c=Laval`, `-abc`, `-vvv`
+  private var fn short(self, i: Int, arg: String) {
+    var at = 1
+    while at < arg.len() and not self.done() {
+      let end = at + term.char_size(arg, at)
+      let letter = arg.slice(at, end)
+      let o = self.shorts[letter] ?? -1
+      if o < 0 {
+        // `-city` is most likely `--city`.
+        let whole = arg.slice(1, arg.find("=") ?? arg.len())
+        if self.longs.has(whole) {
+          self.unknown(i, 0, whole.len() + 1, "-" + whole)
+        } else {
+          self.unknown(i, at, end - at, "-" + letter)
+        }
+        return
+      }
+      let rest = arg.slice(end, arg.len())
+      if rest.starts_with("=") {
+        self.give(o, rest.slice(1, rest.len()), i, end + 1)
+        return
+      }
+      if self.opts[o].takes_value() and rest != "" {
+        self.give(o, rest, i, end)
+        return
+      }
+      self.alone(o, i, "-" + letter)
+      at = end
+    }
+  }
+
+  // An option without a value right after it.
+  private var fn alone(self, i: Int, at: Int, written: String) {
+    let o = self.opts[i]
+    if o.name == HELP {
+      self.help = true
+    } else if o.name == VERSION {
+      self.version = true
+    } else if o.count {
+      let n = (self.found[i].texts.last() ?? "0").to_int() ?? 0
+      self.counted(i, n + 1, at, written.len())
+    } else if o.kind == "Bool" {
+      self.set(i, "true", at, 0, written.len())
+    } else if o.when_alone != "" {
+      self.take(i, o.when_alone, at, 0)
+    } else {
+      self.waiting = i
+      self.left = o.take
+    }
+  }
+
+  // An option with its value in the same word.
+  private var fn give(self, i: Int, text: String, at: Int, from: Int) {
+    let o = self.opts[i]
+    if o.take > 1 {
+      self.no_value(i, at, "")
+    } else if o.count {
+      match text.to_int() {
+        some(n) -> self.counted(i, n, at, text.len())
+        none -> self.refuse(i, text, at, from)
+      }
+    } else {
+      self.take(i, text, at, from)
+    }
+  }
+
+  private var fn counted(self, i: Int, n: Int, at: Int, size: Int) {
+    var f = self.found[i]
+    f.at.push(at)
+    f.source = "typed"
+    match values.read(self.opts[i], "{n}") {
+      some(t) -> f.texts = [t]
+      none -> self.refuse_sized(i, "{n}", at, 0, size)
+    }
+    self.found[i] = f
+  }
+
+  // Keeps one value of option `i`, or each of `a,b,c` when it has a separator.
+  private var fn take(self, i: Int, text: String, at: Int, from: Int) {
+    let o = self.opts[i]
+    if o.separator == "" {
+      self.take_one(i, text, at, from)
+      return
+    }
+    var start = from
+    for part in text.split(o.separator) {
+      if self.done() {
+        return
+      }
+      self.take_one(i, part, at, start)
+      start += part.len() + o.separator.len()
+    }
+  }
+
+  private var fn take_one(self, i: Int, text: String, at: Int, from: Int) {
+    if self.opts[i].secret {
+      self.secret_at.push(at)
+    }
+    match values.read(self.opts[i], text) {
+      some(v) -> self.set(i, v, at, from, text.len())
+      none -> self.refuse(i, text, at, from)
+    }
+  }
+
+  // Keeps a value that's already in its final form.
+  private var fn set(self, i: Int, text: String, at: Int, from: Int, size: Int) {
+    let o = self.opts[i]
+    var f = self.found[i]
+    if f.texts.len() > 0 and not o.many {
+      if not o.last_wins and not self.app.last_wins {
+        self.fail(
+          say(self.app.texts, ":option is there twice", {"option": o.label()}),
+          "",
+          at,
+          from,
+          size,
+        )
+        return
+      }
+      f = Found()
+    }
+    if o.pairs {
+      f = without(f, text.slice(0, (text.find("=") ?? 0) + 1))
+    }
+    f.texts.push(text)
+    f.at.push(at)
+    f.source = "typed"
+    self.found[i] = f
+  }
+
+  // ------------------------------------------------ words without a dash
+
+  private var fn word(self, i: Int, arg: String) {
+    if self.words.len() == 0 {
+      let children = self.app.children(self.cmd().name)
+      if children.len() > 0 {
+        let names = self.named(children, arg)
+        if names.len() == 1 {
+          self.enter(names[0])
+          return
+        }
+        if names.len() > 1 {
+          var shown: List[String] = []
+          for c in names {
+            shown.push(c.word())
+          }
+          self.fail(
+            say(
+              self.app.texts,
+              ":command could be :commands",
+              { "command": quoted(arg, self.app.longest), "commands": values.either(shown, self.app.texts) },
+            ),
+            "",
+            i,
+            0,
+            arg.len(),
+          )
+          return
+        }
+        if self.arguments().len() == 0 {
+          self.no_command(i, arg, children)
+          return
+        }
+      }
+    }
+    self.add_word(i, arg)
+  }
+
+  // The commands `arg` may mean: one, unless abbreviations are on.
+  private fn named(self, children: List[Cmd], arg: String) -> List[Cmd] {
+    var near: List[Cmd] = []
+    for c in children {
+      if c.word() == arg or c.aliases.contains(arg) {
+        return [c]
+      }
+      if self.app.abbreviations and arg != "" and not c.hidden and c.word().starts_with(arg) {
+        near.push(c)
+      }
+    }
+    near
+  }
+
+  private var fn no_command(self, i: Int, arg: String, children: List[Cmd]) {
+    if self.app.other.len() > 0 and self.path.len() == 1 {
+      self.is_foreign = true
+      self.foreign.push(arg)
+      return
+    }
+    var names: List[String] = []
+    for c in children {
+      if not c.hidden {
+        names.push(c.word())
+        for a in c.aliases {
+          names.push(a)
+        }
+      }
+    }
+    let near = nearest(names, arg, self.app.guess)
+    self.fail(
+      say(self.app.texts, "there's no command :command", {"command": quoted(arg, self.app.longest)}),
+      self.guesses(near),
+      i,
+      0,
+      arg.len(),
+    )
+  }
+
+  private var fn add_word(self, i: Int, arg: String) {
+    let args = self.arguments()
+    if self.after_dashes {
+      for a in args {
+        if self.opts[a].last {
+          self.tail.push(arg)
+          self.tail_at.push(i)
+          return
+        }
+      }
+    }
+    self.words.push(arg)
+    self.words_at.push(i)
+    let n = self.words.len()
+    if n <= args.len() and self.opts[args[n - 1]].rest {
+      self.plain = true
+    }
+  }
+
+  // The options and arguments that count for the command.
+  fn live_opts(self) -> List[Opt] {
+    var out: List[Opt] = []
+    for i in self.live {
+      out.push(self.opts[i])
+    }
+    out
+  }
+
+  // The arguments of the command, in order.
+  fn arguments(self) -> List[Int] {
+    var out: List[Int] = []
+    for i in self.live {
+      if self.opts[i].positional {
+        out.push(i)
+      }
+    }
+    out
+  }
+
+  // ------------------------------------------------ the end of the line
+
+  // Gives the words to the arguments, fills what's missing from the
+  // environment and the defaults, and checks the rules between options.
+  private var fn finish(self, count: Int) {
+    if self.waiting >= 0 {
+      let o = self.opts[self.waiting]
+      if o.take != 0 or self.left == 0 {
+        self.no_value(self.waiting, count - 1, "")
+        return
+      }
+    }
+    self.share_words()
+    if not self.done() {
+      self.fill()
+    }
+    if self.is_group() {
+      return
+    }
+    if not self.done() {
+      self.check_missing()
+    }
+    if not self.done() {
+      self.check_rules()
+    }
+    if not self.done() {
+      self.read_input()
+    }
+  }
+
+  // Does the command only hold others? Then nothing is missing: it shows help.
+  fn is_group(self) -> Bool {
+    self.cmd().act.len() == 0
+  }
+
+  // One word for each argument in order. One that takes many leaves enough
+  // for those after it: `copy <from>... <to>`.
+  private var fn share_words(self) {
+    let args = self.arguments()
+    var at = 0
+    for k in 0..args.len() {
+      let o = self.opts[args[k]]
+      if o.last {
+        for n in 0..self.tail.len() {
+          self.take(args[k], self.tail[n], self.tail_at[n], 0)
+        }
+        continue
+      }
+      var kept = 0
+      for later in args.slice(k + 1, args.len()) {
+        let l = self.opts[later]
+        if l.required and not l.last {
+          kept += l.min_items > 1 ? l.min_items : 1
+        }
+      }
+      var free = self.words.len() - at - kept
+      // A missing argument is said about the last ones.
+      if free < 1 and o.required and at < self.words.len() {
+        free = 1
+      }
+      if o.many {
+        if o.max_items > 0 and free > o.max_items and k + 1 < args.len() {
+          free = o.max_items
+        }
+      } else if free > 1 {
+        free = 1
+      }
+      while free > 0 and not self.done() {
+        self.take(args[k], self.words[at], self.words_at[at], 0)
+        at += 1
+        free -= 1
+      }
+    }
+    if at < self.words.len() and not self.done() {
+      let extra = self.words[at]
+      self.fail(
+        say(self.app.texts, ":value is one argument too many", {"value": quoted(extra, self.app.longest)}),
+        "",
+        self.words_at[at],
+        0,
+        extra.len(),
+      )
+    }
+  }
+
+  private var fn fill(self) {
+    for i in self.live {
+      if self.found[i].texts.len() == 0 {
+        self.fill_from_env(i)
+      }
+      if self.found[i].texts.len() == 0 and self.opts[i].fallback.len() > 0 {
+        self.found[i] = Found(self.opts[i].fallback, "default")
+      }
+    }
+  }
+
+  private var fn fill_from_env(self, i: Int) {
+    let o = self.opts[i]
+    if o.env == "" {
+      return
+    }
+    let text = term.variable(self.app.vars, o.env) ?? ""
+    if text == "" {
+      return
+    }
+    let parts = if o.many or o.pairs { text.split(o.separator ?: ",") } else { [text] }
+    var f = Found([], "environment")
+    for part in parts {
+      match values.read(o, part) {
+        some(v) -> f.texts.push(v)
+        none -> {
+          let takes = {
+            "variable": o.env,
+            "option": o.label(),
+            "what": values.what(o, self.app.texts),
+            "value": quoted(part, self.app.longest),
+          }
+          self.fail(
+            say(
+              self.app.texts,
+              o.secret
+              ? ":variable (for :option) takes :what"
+              : ":variable (for :option) takes :what, not :value",
+              takes,
+            ),
+            "",
+            -1,
+            0,
+            0,
+          )
+          return
+        }
+      }
+    }
+    self.found[i] = f
+  }
+
+  // Everything that must be there and isn't, at once.
+  private var fn check_missing(self) {
+    var missing: List[String] = []
+    var to_ask: List[Int] = []
+    for i in self.live {
+      let o = self.opts[i]
+      if self.has(i) or self.found[i].source == "default" {
+        continue
+      }
+      var needed = o.required
+      for r in o.required_if {
+        needed = needed or self.holds(r)
+      }
+      if o.required_unless.len() > 0 {
+        var other = false
+        for r in o.required_unless {
+          other = other or self.holds(r)
+        }
+        needed = needed or not other
+      }
+      if needed {
+        missing.push(full(o))
+        if o.ask != "" {
+          to_ask.push(i)
+        }
+      }
+    }
+
+    // Asks when that's enough: not when the line is wrong anyway.
+    if to_ask.len() > 0 and to_ask.len() == missing.len() and self.app.can_ask() {
+      for i in to_ask {
+        if not self.done() {
+          self.ask_for(i)
+        }
+      }
+      return
+    }
+    if missing.len() > 0 {
+      let key = missing.len() == 1 ? ":options is missing" : ":options are missing"
+      let all = missing.join(say(self.app.texts, ", ", {}))
+      self.fail(
+        say(self.app.texts, key, {"options": all}),
+        say(self.app.texts, "write it like this: :example", {"example": self.app.usage_of(self.path)}),
+        -1,
+        0,
+        0,
+      )
+    }
+  }
+
+  /*
+    Asks for a value that's missing, again after a wrong one. A list is
+    answered in one line: "17, 18".
+  */
+  private var fn ask_for(self, i: Int) {
+    let o = self.opts[i]
+    let question = o.choices.len() == 0 ? o.ask : "{o.ask} ({values.either(o.choices, self.app.texts)})"
+    for turn in 0..self.app.tries {
+      match term.ask(question + " ", o.secret) {
+        none -> break
+        some(text) -> {
+          var f = Found([], "asked")
+          var refused = ""
+          for part in o.many ? text.split(o.separator ?: ",") : [text] {
+            match part.trim() == "" ? none : values.read(o, part.trim()) {
+              some(v) -> f.texts.push(v)
+              none -> refused = refused ?: self.refusal(o, part.trim())
+            }
+          }
+          if refused == "" {
+            self.found[i] = f
+            return
+          }
+          if turn + 1 < self.app.tries {
+            let style = self.app.colors_of.warning
+            term.write(term.ERR, term.paint(refused, style, self.app.painted(term.ERR)))
+          }
+        }
+      }
+    }
+    self.fail(say(self.app.texts, ":options is missing", {"options": full(o)}), "", -1, 0, 0)
+  }
+
+  // Puts what comes on the input in the place of a `-`.
+  private var fn read_input(self) {
+    var taken = ""
+    for i in self.live {
+      let o = self.opts[i]
+      var f = self.found[i]
+      if not o.from_input or not f.texts.contains("-") {
+        continue
+      }
+      if taken != "" or f.texts.len() > 1 {
+        self.fail(
+          say(self.app.texts, "only one value can be `-`: the input is read once", {}),
+          "",
+          f.at.last() ?? -1,
+          0,
+          -1,
+        )
+        return
+      }
+      taken = o.name
+      let text: String! = term.read_input(self.app.most_input)
+      match text {
+        ok(t) -> f.texts = [t]
+        err(e) -> {
+          let most = {"option": o.label(), "count": "{self.app.most_input}"}
+          let known = {
+            "long": "the input is too long for :option: at most :count bytes",
+            "text": "the input for :option isn't text",
+          }
+          let why = say(self.app.texts, known[e.message] ?? e.message, most)
+          self.fail(why, "", f.at.last() ?? -1, 0, -1)
+          return
+        }
+      }
+      self.found[i] = f
+    }
+  }
+
+  // Did somebody give option `i`? A default doesn't count.
+  private fn has(self, i: Int) -> Bool {
+    let source = self.found[i].source
+    source != "" and source != "default"
+  }
+
+  // The option called `name`, or -1.
+  fn find(self, name: String) -> Int {
+    for i in self.live {
+      if self.opts[i].called(name) {
+        return i
+      }
+    }
+    -1
+  }
+
+  // "format" (is it given?) or "format=csv" (does it have this value?)
+  private fn holds(self, rule: String) -> Bool {
+    let eq = rule.find("=") ?? rule.len()
+    let i = self.find(rule.slice(0, eq))
+    if i < 0 {
+      return false
+    }
+    if eq == rule.len() {
+      return self.has(i)
+    }
+    self.found[i].texts.contains(rule.slice(eq + 1, rule.len()))
+  }
+
+  private var fn check_rules(self) {
+    for i in self.live {
+      let o = self.opts[i]
+      let f = self.found[i]
+      if f.source != "typed" {
+        continue
+      }
+      let n = f.texts.len()
+      if n < o.min_items {
+        self.bad_count(i, ":option takes at least :count values", o.min_items)
+      } else if o.max_items > 0 and n > o.max_items {
+        self.bad_count(i, ":option takes at most :count values", o.max_items)
+      }
+      for other in self.others(o) {
+        if self.found[other].source == "typed" {
+          self.apart(i, other)
+          return
+        }
+      }
+      for name in o.needs {
+        let other = self.find(name)
+        if other >= 0 and not self.has(other) {
+          self.fail_at(
+            i,
+            say(
+              self.app.texts,
+              ":option needs :other too",
+              { "option": o.label(), "other": full(self.opts[other]) },
+            ),
+          )
+          return
+        }
+      }
+    }
+
+    let c = self.cmd()
+    for set in c.at_most_one {
+      let given = self.given_of(set)
+      if given.len() > 1 {
+        self.apart(given[1], given[0])
+        return
+      }
+    }
+    for set in c.at_least_one {
+      if self.given_of(set).len() == 0 {
+        self.one_needed(set)
+        return
+      }
+    }
+    for set in c.together {
+      let given = self.given_of(set)
+      for name in set.split(" ") {
+        let i = self.find(name)
+        if given.len() > 0 and i >= 0 and not self.has(i) {
+          self.fail_at(
+            given[0],
+            say(
+              self.app.texts,
+              ":option needs :other too",
+              { "option": self.opts[given[0]].label(), "other": full(self.opts[i]) },
+            ),
+          )
+          return
+        }
+      }
+    }
+  }
+
+  // The options that can't be there with `o`. "*" is every other one.
+  private fn others(self, o: Opt) -> List[Int] {
+    var out: List[Int] = []
+    for name in o.excludes {
+      for i in self.live {
+        if (name == "*" and self.opts[i].name != o.name) or self.opts[i].called(name) {
+          out.push(i)
+        }
+      }
+    }
+    out
+  }
+
+  // Which options of "json csv xml" are given.
+  private fn given_of(self, set: String) -> List[Int] {
+    var out: List[Int] = []
+    for name in set.split(" ") {
+      let i = self.find(name)
+      if i >= 0 and self.has(i) {
+        out.push(i)
+      }
+    }
+    out
+  }
+
+  // ------------------------------------------------ messages
+
+  var fn fail(self, text: String, help: String, at: Int, from: Int, size: Int) {
+    if self.wrong.len() == 0 {
+      self.wrong.push(Problem(text, help, at, from, size))
+    }
+  }
+
+  // Points at the word where option `i` was typed.
+  var fn fail_at(self, i: Int, text: String) {
+    let at = self.found[i].at.last() ?? -1
+    self.fail(text, "", at, 0, -1)
+  }
+
+  // What a command says itself of the value of `name`.
+  var fn refused(self, name: String, why: String) {
+    let i = self.find(name)
+    if i < 0 {
+      self.fail(why, "", -1, 0, 0)
+    } else {
+      self.fail_at(i, why)
+    }
+  }
+
+  private var fn bad_count(self, i: Int, key: String, count: Int) {
+    let texts = {"option": self.opts[i].label(), "count": "{count}"}
+    self.fail_at(i, say(self.app.texts, key, texts))
+  }
+
+  private var fn apart(self, i: Int, other: Int) {
+    let texts = {"option": self.opts[i].label(), "other": self.opts[other].label()}
+    self.fail_at(i, say(self.app.texts, ":option can't go with :other", texts))
+  }
+
+  private var fn one_needed(self, set: String) {
+    var names: List[String] = []
+    for name in set.split(" ") {
+      let i = self.find(name)
+      if i >= 0 {
+        names.push(full(self.opts[i]))
+      }
+    }
+    let list = names.join(say(self.app.texts, ", ", {}))
+    self.fail(say(self.app.texts, "one of these is needed: :options", {"options": list}), "", -1, 0, 0)
+  }
+
+  private var fn refuse(self, i: Int, text: String, at: Int, from: Int) {
+    self.refuse_sized(i, text, at, from, text.len())
+  }
+
+  // A value the option doesn't take. A secret one isn't repeated.
+  private var fn refuse_sized(self, i: Int, text: String, at: Int, from: Int, size: Int) {
+    let o = self.opts[i]
+    let said = self.refusal(o, text)
+    let near = if o.secret { [] } else { nearest(o.choices, text, self.app.guess) }
+    let help = near.len() > 0 ? self.guesses(near) : self.like_this(o)
+    self.fail(said, help, at, from, size)
+  }
+
+  // "--limit takes a whole number, not "abc"". A secret isn't repeated.
+  private fn refusal(self, o: Opt, text: String) -> String {
+    say(
+      self.app.texts,
+      o.secret ? ":option takes :what" : ":option takes :what, not :value",
+      { "option": o.label(), "what": values.what(o, self.app.texts), "value": quoted(text, self.app.longest) },
+    )
+  }
+
+  // `next` is what came instead, when it could have been meant as the value.
+  private var fn no_value(self, i: Int, at: Int, next: String) {
+    let o = self.opts[i]
+    let said = say(
+      self.app.texts,
+      ":option needs :what after it",
+      { "option": o.label(), "what": o.names_it() ? "<{o.shown()}>" : values.what(o, self.app.texts) },
+    )
+    let help = if next == "" or o.long == "" or o.take > 1 {
+      self.like_this(o)
+    } else {
+      let written = "{o.label()}={shortened(next, self.app.longest)}"
+      say(self.app.texts, "if that's its value, write :example", {"example": written})
+    }
+    self.fail(said, help, self.found[i].at.last() ?? at, 0, -1)
+  }
+
+  // "write it like this: --limit 10", when there's something to show.
+  private fn like_this(self, o: Opt) -> String {
+    let sample = values.example(o)
+    if sample == "" or o.kind == "Bool" or o.positional {
+      return ""
+    }
+    say(self.app.texts, "write it like this: :example", {"example": "{o.label()} {sample}"})
+  }
+
+  private var fn unknown(self, i: Int, from: Int, size: Int, name: String) {
+    var help = ""
+    if name.starts_with("--") {
+      let near = nearest(self.long_names(), name.slice(2, name.len()), self.app.guess)
+      help = self.guesses(dashed(near))
+    } else if self.long_names().contains(name.slice(1, name.len())) {
+      help = self.guesses(["-" + name])
+    }
+    if help == "" and self.arguments().len() > 0 {
+      help = say(self.app.texts, "to give it as an argument, put `--` before it", {})
+    }
+    self.fail(
+      say(self.app.texts, "there's no option :option", {"option": shortened(name, self.app.longest)}),
+      help,
+      i,
+      from,
+      size,
+    )
+  }
+
+  // The long names somebody may write, without the hidden ones.
+  fn long_names(self) -> List[String] {
+    var out: List[String] = []
+    for n in self.longs.keys() {
+      if not self.opts[self.longs[n] ?? 0].hidden {
+        out.push(n)
+      }
+    }
+    for n in self.offs.keys() {
+      if not self.opts[self.offs[n] ?? 0].hidden {
+        out.push(n)
+      }
+    }
+    out
+  }
+
+  private fn guesses(self, near: List[String]) -> String {
+    if near.len() == 0 {
+      return ""
+    }
+    say(self.app.texts, "did you mean :names?", {"names": values.either(near, self.app.texts)})
+  }
+}
+
+// A reader at the start of a command line.
+fn reader(app: cli.App) -> Reader {
+  var r = Reader(app)
+  r.enter(app.root())
+  r
+}
+
+// A reader that has read the names of the commands of `path`, and nothing else.
+fn reader_at(app: cli.App, path: List[Cmd]) -> Reader {
+  var r = Reader(app)
+  for c in path {
+    r.enter(c)
+  }
+  r
+}
+
+// ================================================================ small steps
+
+// Can it be turned off with `--no-...`?
+fn turns_off(o: Opt) -> Bool {
+  o.kind == "Bool" and o.long != "" and (o.negate or (o.fallback.first() ?? "") == "true")
+}
+
+// `--city <city>`, or `<id>`: how a missing one is named.
+fn full(o: Opt) -> String {
+  o.positional or not o.takes_value() ? o.label() : "{o.label()} <{o.shown()}>"
+}
+
+// The variable an option is read from: its own, or with
+// App.env_prefix("SHOP_"), SHOP_DRY_RUN for `--dry-run`.
+fn env_of(app: cli.App, o: Opt) -> String {
+  if app.prefix == "" or o.env != "" or o.positional or o.name.starts_with("cli.") {
+    return o.env
+  }
+  app.prefix + (o.long ?: o.name).replace("-", "_").upper()
+}
+
+// `f` without the pair whose name is `start` ("city="): the last one counts.
+private fn without(f: Found, start: String) -> Found {
+  var out = Found([], f.source, f.at)
+  for t in f.texts {
+    if not t.starts_with(start) {
+      out.texts.push(t)
+    }
+  }
+  out
+}
+
+// Somebody's word in a message, in quotes, never very long.
+fn quoted(text: String, most: Int) -> String {
+  "\"{shortened(text, most)}\""
+}
+
+// The first `most` letters, safe to show.
+private fn shortened(text: String, most: Int) -> String {
+  let safe = term.clean(text)
+  var end = 0
+  var n = 0
+  while end < safe.len() and n < most {
+    end += term.char_size(safe, end)
+    n += 1
+  }
+  end < safe.len() ? safe.slice(0, end) + "..." : safe
+}
+
+private fn dashed(names: List[String]) -> List[String] {
+  var out: List[String] = []
+  for n in names {
+    out.push("--" + n)
+  }
+  out
+}
+
+private fn starting(names: List[String], start: String) -> List[String] {
+  var out: List[String] = []
+  for n in names {
+    if start != "" and n.starts_with(start) {
+      out.push(n)
+    }
+  }
+  out
+}
+
+// ================================================================ did you mean
+
+/*
+  The names closest to what was typed, best first, three at most. `most` is
+  how many letters may differ; -1 lets a quarter of the word differ, and at
+  least one letter. A name that starts with what was typed counts too.
+*/
+fn nearest(names: List[String], typed: String, most: Int) -> List[String] {
+  let allowed = most >= 0 ? most : typed.len() < 6 ? 1 : (typed.len() + 2) / 4
+  if allowed == 0 or typed == "" {
+    return []
+  }
+  var near: List[Near] = []
+  for n in names {
+    // The difference in length is the least they can differ.
+    let apart = n.len() > typed.len() ? n.len() - typed.len() : typed.len() - n.len()
+    let steps = apart > allowed ? allowed + 1 : distance(n.lower(), typed.lower())
+    if steps <= allowed and steps < n.len() {
+      near.push(Near(n, steps))
+    } else if typed.len() > 2 and n.starts_with(typed) {
+      near.push(Near(n, allowed + 1))
+    }
+  }
+  near.sort_by(fn(x) => x.steps)
+  var out: List[String] = []
+  for x in near {
+    if out.len() < 3 {
+      out.push(x.name)
+    }
+  }
+  out
+}
+
+private type Near {
+  name: String
+  steps: Int
+}
+
+// How many letters to add, remove, change or swap to go from `a` to `b`
+// (optimal string alignment).
+fn distance(a: String, b: String) -> Int {
+  let width = b.len() + 1
+  var before: List[Int] = List.filled(width, 0)
+  var last: List[Int] = []
+  for j in 0..width {
+    last.push(j)
+  }
+  for i in 0..a.len() {
+    var row = [i + 1]
+    for j in 0..b.len() {
+      let same = a.byte(i) == b.byte(j)
+      var best = last[j] + (same ? 0 : 1)
+      if last[j + 1] + 1 < best {
+        best = last[j + 1] + 1
+      }
+      if row[j] + 1 < best {
+        best = row[j] + 1
+      }
+      if i > 0 and j > 0 and a.byte(i) == b.byte(j - 1) and a.byte(i - 1) == b.byte(j) {
+        if before[j - 1] + 1 < best {
+          best = before[j - 1] + 1
+        }
+      }
+      row.push(best)
+    }
+    before = last
+    last = row
+  }
+  last[b.len()]
+}
