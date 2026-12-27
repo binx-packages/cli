@@ -1,0 +1,91 @@
+/*
+  bench/shop.bx: how long the package takes, on the program of examples/shop:
+  bench/go does the same with cobra, bench/rust with clap. bench/run.py runs
+  the three in turns.
+
+    shop orders list --city Laval --limit 10     what a user starts
+    shop --bench                                 the times in one process
+*/
+
+import cli.{Argument, Command, Option, Options}
+import os
+import time
+
+#[Options]
+type Everywhere {
+  #[Option(short: "v", count: true, help: "Says more")]
+  verbose: Int = 0
+}
+
+#[Command(name: "orders list", about: "Lists the orders", aliases: ["ls"])]
+type ListOrders {
+  #[Option(short: "c", help: "Only the orders of this city")]
+  city: String = ""
+
+  #[Option(short: "n", help: "How many at most", min: 1, max: 100)]
+  limit: Int = 10
+
+  #[Option(help: "In which state", choices: ["open", "paid", "shipped"])]
+  state: String = "open"
+
+  fn handle(self) -> ! {
+    if self.limit == 99 {
+      cli.line("{self.city} {self.state}")
+    }
+  }
+}
+
+#[Command(name: "orders show", about: "Shows one order")]
+type ShowOrder {
+  #[Argument(help: "The order's number")]
+  id: Int
+
+  fn handle(self) -> ! {
+    cli.line("order {self.id}")
+  }
+}
+
+#[Command(name: "import", about: "Reads orders from a file")]
+type ImportOrders {
+  #[Argument(help: "A CSV file")]
+  file: String
+
+  #[Option(help: "Only says what it would do")]
+  dry_run: Bool
+
+  fn handle(self) -> ! {
+    cli.line("{self.file} {self.dry_run}")
+  }
+}
+
+fn app() -> cli.App {
+  cli.app("shop")
+    .version("1.0.0")
+    .about("Orders of a Montreal café")
+    .options(Everywhere.options())
+    .group("orders", "Works with the orders")
+    .add(ListOrders.command())
+    .add(ShowOrder.command())
+    .add(ImportOrders.command())
+}
+
+fn main() {
+  if os.args() != ["--bench"] {
+    app().run()
+    return
+  }
+  measure("run", 20_000, fn() {
+    let _ = app().call(["orders", "list", "--city", "Laval", "-n", "20", "--state=paid", "-v"])
+  })
+  measure("help", 20_000, fn() {
+    let _ = app().help_of("orders list")
+  })
+}
+
+fn measure(name: String, times: Int, act: fn()) {
+  let start = time.now()
+  for _ in 0..times {
+    act()
+  }
+  print("{name} {start.since().ns / times}")
+}

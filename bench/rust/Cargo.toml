@@ -1,0 +1,12 @@
+[package]
+name = "shop"
+version = "1.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
