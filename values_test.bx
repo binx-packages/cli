@@ -1,0 +1,161 @@
+/*
+  values_test.bx: from text to values: numbers, sizes, lengths of time, dates,
+  switches, ranges, and what each kind says it takes.
+*/
+
+import cli.{Opt}
+import values
+
+fn of(kind: String) -> Opt {
+  Opt(name: "x", long: "x", kind: kind)
+}
+
+fn read(o: Opt, text: String) -> String {
+  values.read(o, text) ?? "no"
+}
+
+fn test_numbers() {
+  assert_eq(read(of("Int"), "-7"), "-7")
+  assert_eq(read(of("Int"), "9223372036854775807"), "9223372036854775807")
+  for bad in ["", "1.5", "9223372036854775808", "1e3", "x", " 1"] {
+    assert_eq(read(of("Int"), bad), "no")
+  }
+  assert_eq(read(of("Float"), "2"), "2.0")
+  assert_eq(read(of("Float"), "1e-7"), "1e-7")
+  for bad in ["nan", "NaN", "inf", "-inf", "Infinity", "1e999", "-1e999", "x"] {
+    assert_eq(read(of("Float"), bad), "no")
+  }
+  assert_eq(read(of("Decimal"), "19.90"), "19.90")
+  assert_eq(read(of("Decimal"), "x"), "no")
+}
+
+fn test_ranges() {
+  var o = of("Int")
+  o.min = 1
+  o.max = 3
+  assert_eq("{read(o, "0")} {read(o, "1")} {read(o, "3")} {read(o, "4")}", "no 1 3 no")
+  o.kind = "Float"
+  assert_eq("{read(o, "0.9")} {read(o, "1")} {read(o, "3.1")}", "no 1.0 no")
+  o.kind = "Decimal"
+  assert_eq("{read(o, "0.9")} {read(o, "2.50")}", "no 2.50")
+  assert_eq(values.what(o, {}), "a number from 1 to 3")
+  o.max = none
+  assert_eq(values.what(o, {}), "a number from 1 up")
+  assert_eq(values.example(o), "1")
+  o.min = none
+  o.max = 9.5
+  assert_eq(values.what(o, {}), "a number up to 9.5")
+  assert_eq(values.example(o), "9.5")
+}
+
+fn test_switches() {
+  for yes in ["true", "YES", "on", "1"] {
+    assert_eq(read(of("Bool"), yes), "true")
+  }
+  for off in ["false", "No", "off", "0"] {
+    assert_eq(read(of("Bool"), off), "false")
+  }
+  assert_eq(read(of("Bool"), "maybe"), "no")
+  assert_eq(values.what(of("Bool"), {}), "true or false")
+}
+
+fn test_choices() {
+  var o = of("String")
+  o.choices = ["csv", "json"]
+  assert_eq(read(o, "csv"), "csv")
+  assert_eq(read(o, "CSV"), "no")
+  o.any_case = true
+  assert_eq(read(o, "CSV"), "csv")
+  assert_eq(values.what(o, {}), "csv or json")
+  o.choices = ["a", "b", "c"]
+  assert_eq(values.what(o, {}), "a, b or c")
+}
+
+fn test_pairs() {
+  var o = of("Int")
+  o.pairs = true
+  assert_eq(read(o, "a=07"), "a=7")
+  assert_eq(read(o, "a=b"), "no")
+  assert_eq(read(o, "=1"), "no")
+  assert_eq(read(o, "a"), "no")
+  assert_eq(values.example(o), "city=Laval")
+}
+
+fn test_dates() {
+  assert_eq(read(of("Time"), "2026-12-17"), "2026-12-17T00:00:00Z")
+  assert_eq(read(of("Time"), "2026-12-17T09:30:00-05:00"), "2026-12-17T09:30:00-05:00")
+  assert_eq(read(of("Time"), "2026-13-01"), "no")
+  assert_eq(values.what(of("Time"), {}), "a date, like 2026-12-17")
+  assert_eq(values.shown(of("Time"), "2026-12-17T09:30:00Z"), "2026-12-17T09:30:00Z")
+}
+
+fn test_sizes() {
+  let texts = ["512", "10b", "1k", "2KB", "1KiB", "3m", "3MB", "1MiB", "1g", "1GB", "1GiB", "2t", "1tb", "1 TiB", "1.5k"]
+  let sizes = [
+    512, 10, 1000, 2000, 1024, 3000000, 3000000, 1048576, 1000000000, 1000000000, 1073741824, 2000000000000,
+    1000000000000, 1099511627776, 1500,
+  ]
+  for i in 0..texts.len() {
+    assert_eq(values.size(texts[i]) ?? -1, sizes[i])
+  }
+  for bad in ["", "MB", "1XB", "1.2.3k", "99999999999999999999", "9999999999999TB", "-1k"] {
+    assert_eq(values.size(bad) ?? -1, -1)
+  }
+  var o = of("Int")
+  o.form = "size"
+  assert_eq(read(o, "1k"), "1000")
+  assert_eq(values.what(o, {}), "a size, like 10MB")
+}
+
+fn test_lengths_of_time() {
+  let texts = ["1ns", "2us", "2µs", "3ms", "90s", "1h30m", "1.5h", "2d", "1w", "-5m", "0s"]
+  let lengths = [
+    1, 2000, 2000, 3000000, 90000000000, 5400000000000, 5400000000000, 172800000000000, 604800000000000,
+    -300000000000, 0,
+  ]
+  for i in 0..texts.len() {
+    assert_eq(values.length_of_time(texts[i]) ?? -7, lengths[i])
+  }
+  for bad in ["", "-", "5", "h", "1x", "1h 2m", "1.1.1h", "99999999999999999999h", "9999999w", "15250w15250w", "é"] {
+    assert_eq(values.length_of_time(bad) ?? -7, -7)
+  }
+  assert_eq(read(of("Duration"), "1s"), "1000000000")
+  assert_eq(read(of("Duration"), "1"), "no")
+  assert_eq(values.what(of("Duration"), {}), "a length of time, like 1h30m")
+}
+
+fn test_a_length_of_time_as_text() {
+  assert_eq(values.time_text(0), "0s")
+  assert_eq(values.time_text(5400000000000), "1h30m")
+  assert_eq(values.time_text(-90061001002003), "-1d1h1m1s1ms2us3ns")
+}
+
+fn test_samples() {
+  assert_eq(values.example(of("Float")), "1.5")
+  assert_eq(values.example(of("Decimal")), "19.90")
+  assert_eq(values.example(of("Bool")), "true")
+  assert_eq(values.what(of("String"), {}), "a value")
+  assert_eq(values.what(of("Float"), {}), "a number")
+  assert_eq(values.either([], {}), "")
+}
+
+// Nothing here can stop the program, whatever the text.
+fn test_strange_text() {
+  let texts = [
+    "", "-", "=", ".", "..", "1.", ".5", "+1", "--", "0x10", "1_000", "é", "99999999999999999999999999999999999999999999",
+    "1" + "0".repeat(5000), ".".repeat(5000), "1h".repeat(5000), "日本", "\0", "1\n",
+  ]
+  for kind in ["String", "Int", "Float", "Decimal", "Bool", "Time", "Duration"] {
+    var o = of(kind)
+    for form in ["", "size"] {
+      o.form = form
+      for pairs in [false, true] {
+        o.pairs = pairs
+        for t in texts {
+          let _ = values.read(o, t)
+          let _ = values.read(o, "a=" + t)
+        }
+      }
+    }
+  }
+}

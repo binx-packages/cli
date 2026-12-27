@@ -1,0 +1,46 @@
+/*
+  interop/box.bx: the program that interop/compare.py compares with pflag's
+  and clap's: one option of each kind, and what a command line makes of them.
+*/
+
+import cli
+import json
+
+// The values, or the first line of the error, as JSON.
+fn answer(line: String) -> String {
+  let args: List[String]? = json.decode(line)
+  let r = box().test_args(args ?? [])
+  r.code == 0 ? r.output.trim() : "\{\"error\":{json.encode(r.errors.split("\n")[0])}\}"
+}
+
+fn box() -> cli.App {
+  var ids = cli.option("ids").short_name("i").list().int()
+  ids.separator = ","
+  cli.app("box").last_one_wins().main(
+    cli.command("box")
+    .option(cli.option("all").short_name("a").bool())
+    .option(cli.option("brief").short_name("b").bool())
+    .option(cli.option("city").short_name("c"))
+    .option(cli.option("size").short_name("s").int().default("1"))
+    .option(cli.option("ratio").short_name("r").float())
+    .option(cli.option("verbose").short_name("v").counted())
+    .option(cli.option("tag").short_name("t").list())
+    .option(ids)
+    .argument(cli.argument("words").list())
+    .run(fn(v) {
+      cli.line(
+        json.encode({
+          "all": "{v.on("all")}",
+          "brief": "{v.on("brief")}",
+          "city": v.text("city") ?? "",
+          "size": "{v.int("size") ?? 0}",
+          "ratio": "{v.float("ratio") ?? 0.0}",
+          "verbose": "{v.int("verbose") ?? 0}",
+          "tag": v.list("tag").join("|"),
+          "ids": v.list("ids").join("|"),
+          "words": v.list("words").join("|"),
+        }),
+      )
+    }),
+  )
+}

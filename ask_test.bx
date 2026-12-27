@@ -1,0 +1,230 @@
+/*
+  ask_test.bx: what a program asks: a value that's missing, a secret, whether
+  to go on; and values read from the input with `-`.
+*/
+
+import cli.{Argument, Command, Option}
+import fs
+import io
+import term
+
+#[Command(name: "orders move", about: "Moves an order")]
+type MoveOrder {
+  #[Argument(ask: "Which order?")]
+  id: Int
+
+  #[Option(ask: "To which shop?", choices: ["Laval", "Montreal"])]
+  shop: String
+
+  #[Option(ask: "Your code?", secret: true, min: 1000)]
+  code: Int
+
+  fn handle(self) -> ! {
+    cli.line("{self.id} {self.shop} {self.code} {cli.source("id")} {cli.source("shop")}")
+  }
+}
+
+#[Command(name: "orders drop", about: "Drops orders", confirm: "Drop orders :ids of :city?")]
+type DropOrders {
+  #[Argument]
+  ids: List[Int]
+
+  city: String = "Laval"
+
+  fn handle(self) -> ! {
+    cli.line("dropped {self.ids.len()}")
+  }
+}
+
+fn shop() -> cli.App {
+  cli.app("shop").add(MoveOrder.command()).add(DropOrders.command())
+}
+
+// ================================================================ what's missing
+
+fn test_asks_for_what_is_missing() {
+  let r = shop().answers(["17", "Laval", "1234"]).test("orders move")
+  assert_eq(r.errors, "Which order? \nTo which shop? (Laval or Montreal) \nYour code? \n")
+  assert_eq(r.output, "17 Laval 1234 asked asked\n")
+}
+
+fn test_asks_only_for_what_is_missing() {
+  let r = shop().answers(["Montreal"]).test("orders move 17 --code 1234")
+  assert_eq(r.errors, "To which shop? (Laval or Montreal) \n")
+  assert_eq(r.output, "17 Montreal 1234 typed asked\n")
+}
+
+fn test_asks_again_after_a_wrong_answer() {
+  let r = shop().answers(["many", "", "17"]).test("orders move --shop Laval --code 1234")
+  assert_eq(
+    r.errors,
+    "Which order? \n<id> takes a whole number, not \"many\"\nWhich order? \n<id> takes a whole number, not \"\"\nWhich order? \n",
+  )
+  assert_eq(r.code, 0)
+
+  let secret = shop().answers(["12", "1234"]).test("orders move 1 --shop Laval").errors
+  assert_eq(secret, "Your code? \n--code takes a whole number from 1000 up\nYour code? \n")
+}
+
+fn test_stops_asking() {
+  let r = shop().answers(["a", "b", "c", "17"]).test("orders move --shop Laval --code 1234")
+  assert_eq(r.code, 2)
+  assert(r.errors.contains("not \"b\"\nWhich order? \nerror: <id> is missing\n"), r.errors)
+  let once = shop().ask_times(1).answers(["a", "17"]).test("orders move --shop Laval --code 1234")
+  assert(once.errors.starts_with("Which order? \nerror: <id> is missing\n"), once.errors)
+  // The input ends before an answer, for a secret too.
+  let short = shop().answers(["17", "Laval"]).test("orders move")
+  assert(short.errors.contains("Your code? \nerror: --code <number> is missing\n"), short.errors)
+}
+
+fn test_does_not_ask_when_nobody_is_there() {
+  let r = shop().test("orders move")
+  assert_eq(r.code, 2)
+  assert(r.errors.starts_with("error: <id>, --shop <shop>, --code <number> are missing\n"), r.errors)
+  assert_eq(shop().answers(["17"]).ask("never").test("orders move").code, 2)
+}
+
+fn test_does_not_ask_when_the_line_is_wrong() {
+  var other = cli.command("x").option(cli.option("a").asking("A?")).option(cli.option("b").must()).run(fn(_v) {})
+  let r = cli.app("x").main(other).answers(["1"]).test("")
+  assert(r.errors.starts_with("error: -a <a>, -b <b> are missing\n"), r.errors)
+}
+
+fn test_a_list_is_answered_in_one_line() {
+  let app = cli.app("x").main(
+    cli.command("x").option(cli.option("ids").list().int().asking("Which?")).run(fn(v) => cli.line(v.list("ids").join("|"))),
+  )
+  assert_eq(app.answers(["17, 18,19"]).test("").output, "17|18|19\n")
+  assert(app.answers(["17, x", "20"]).test("").errors.contains("not \"x\""))
+}
+
+fn test_a_required_option_of_a_rule_is_asked_for() {
+  var why = cli.option("why").asking("Why?")
+  why.required = false
+  why.required_if = ["force"]
+  let app = cli.app("x").main(
+    cli.command("x").option(cli.option("force").bool()).option(why).run(fn(v) => cli.line(v.text("why") ?? "-")),
+  )
+  assert_eq(app.answers(["too old"]).test("").output, "-\n")
+  assert_eq(app.answers(["too old"]).test("--force").output, "too old\n")
+}
+
+// ================================================================ before a dangerous command
+
+fn test_asks_before_it_goes_on() {
+  let r = shop().answers(["Y"]).test("orders drop 1 2")
+  assert_eq(r.errors, "Drop orders 1, 2 of Laval? [y/N] \n")
+  assert_eq(r.output, "dropped 2\n")
+}
+
+fn test_anything_but_yes_is_no() {
+  for answer in ["n", "", "maybe"] {
+    let r = shop().answers([answer]).test("orders drop 1")
+    assert_eq(r.code, 1)
+    assert_eq(r.output, "")
+    assert(r.errors.ends_with("stopped: nothing was done\n"), r.errors)
+  }
+  assert_eq(shop().exit_code("no", 7).answers(["n"]).test("orders drop 1").code, 7)
+}
+
+fn test_yes_answers_it() {
+  assert_eq(shop().test("orders drop 1 --yes"), cli.Ran(0, "dropped 1\n", ""))
+  assert_eq(shop().test("orders drop 1 -y").code, 0)
+  assert_eq(shop().yes_option("force", "f").test("orders drop 1 -f").code, 0)
+  assert(shop().test("orders drop --help").output.contains("  -y, --yes          Goes on without asking"), shop().test("orders drop --help").output)
+}
+
+fn test_a_script_must_say_yes() {
+  let r = shop().test("orders drop 1")
+  assert_eq(r.code, 2)
+  assert_eq(r.output, "")
+  assert_eq(
+    r.errors,
+    "error: shop orders drop asks before it goes on, and nobody can answer here\nhelp: to go on without the question, add --yes\n",
+  )
+}
+
+fn test_the_question_never_shows_a_secret() {
+  var pin = cli.option("pin").short_name("y")
+  pin.secret = true
+  let app = cli.app("x").main(cli.command("x").option(pin).ask_first("Use :pin?").run(fn(_v) => cli.line("used")))
+  let r = app.answers(["yes"]).test("-y 1234")
+  assert_eq(r.errors, "Use ***? [y/N] \n")
+  assert_eq(r.output, "used\n")
+  // `-y` is the pin's, so the answer only has its long name.
+  assert(app.test("-h").output.contains("      --yes"), app.test("-h").output)
+}
+
+fn test_questions_in_french() {
+  let app = shop().words(cli.french())
+  assert_eq(app.answers(["oui"]).test("orders drop 1").code, 0)
+  assert(app.answers(["yes"]).test("orders drop 1").errors.contains("[o/N] \narrêté"))
+}
+
+// ================================================================ the input
+
+fn note() -> cli.App {
+  var text = cli.argument("text").must()
+  text.from_input = true
+  var title = cli.option("title")
+  title.from_input = true
+  cli.app("note").main(
+    cli.command("note").argument(text).option(title).run(fn(v) => cli.line("[{v.text("text") ?? ""}]")),
+  )
+}
+
+fn test_a_dash_is_the_input() {
+  io.pretend("two\nlines\n")
+  assert_eq(note().test("-").output, "[two\nlines]\n")
+  io.pretend("windows\r\n")
+  assert_eq(note().test("-").output, "[windows]\n")
+  io.pretend("no end")
+  assert_eq(note().test("-").output, "[no end]\n")
+  io.pretend("")
+  assert_eq(note().test("-").output, "[]\n")
+  assert_eq(note().test("hello").output, "[hello]\n")
+}
+
+fn test_the_input_has_a_limit() {
+  io.pretend("12345")
+  assert_eq(note().max_input(5).test("-").output, "[12345]\n")
+  io.pretend("123456")
+  let r = note().max_input(5).test("-")
+  assert_eq(r.code, 2)
+  assert(r.errors.starts_with("error: the input is too long for <text>: at most 5 bytes\n\n  note -\n       ^\n"), r.errors)
+}
+
+fn test_an_input_that_is_not_text() -> ! {
+  io.pretend(fs.read("testdata/not_text.txt"))
+  let r = note().test("-")
+  assert(r.errors.starts_with("error: the input for <text> isn't text\n"), r.errors)
+}
+
+fn test_a_question_without_a_test_goes_to_the_screen() {
+  io.pretend("Laval\n")
+  assert_eq(term.ask("Which city? ", false) ?? "", "Laval")
+  assert_eq(term.ask("And now? ", false) ?? "nobody", "nobody")
+}
+
+fn test_the_input_is_read_once() {
+  io.pretend("once")
+  let r = note().test("- --title -")
+  assert(r.errors.starts_with("error: only one value can be `-`: the input is read once\n"), r.errors)
+}
+
+// ================================================================ mistakes in the program
+
+fn test_problems_of_questions() {
+  var a = cli.option("a").bool()
+  a.ask = "A?"
+  var b = cli.option("b").int()
+  b.from_input = true
+  assert_eq(
+    cli.app("x").main(cli.command("x").option(a).option(b).run(fn(_v) {})).problems(),
+    ["x: a: `ask` is for an option that takes one value", "x: b: `from_input` is for a String that can be anything"],
+  )
+  assert_eq(
+    cli.app("x").add(cli.command("go").ask_first("Go?")).problems(),
+    ["go: it asks before it runs, and it does nothing"],
+  )
+}

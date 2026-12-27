@@ -1,0 +1,505 @@
+/*
+  parse_test.bx: how a command line is read: every way to write an option, the
+  arguments, commands inside commands, and what's said when it's wrong.
+*/
+
+import cli
+
+// A command that shows what it got, field by field.
+fn shows(names: List[String]) -> fn(cli.Values) -> ! {
+  fn(v) -> ! {
+    for n in names {
+      cli.line("{n}={v.list(n).join("|")} ({v.source(n)})")
+    }
+  }
+}
+
+// `box` with one of each kind of option.
+fn box() -> cli.App {
+  cli.app("box").main(
+    cli.command("box")
+    .option(cli.option("all").short_name("a").bool())
+    .option(cli.option("brief").short_name("b").bool())
+    .option(cli.option("city").short_name("c").alias("town").alias("t"))
+    .option(cli.option("size").short_name("s").int().default("1"))
+    .option(cli.option("verbose").short_name("v").counted())
+    .option(cli.option("tag").list())
+    .argument(cli.argument("words").list())
+    .run(shows(["all", "brief", "city", "size", "verbose", "tag", "words"])),
+  )
+}
+
+fn out(line: String) -> String {
+  let r = box().test(line)
+  assert_eq(r.errors, "")
+  r.output.replace("\n", ", ").replace(" (typed)", "").replace(" (default)", "*").replace(" ()", "")
+}
+
+fn message(app: cli.App, line: String) -> String {
+  let r = app.test(line)
+  assert_eq(r.code, 2)
+  assert_eq(r.output, "")
+  r.errors.split("\n")[0]
+}
+
+// ================================================================ options
+
+fn test_long_options() {
+  assert_eq(out("--city Laval --all"), "all=true, brief=, city=Laval, size=1*, verbose=, tag=, words=, ")
+  assert_eq(out("--city=Laval --size=7"), "all=, brief=, city=Laval, size=7, verbose=, tag=, words=, ")
+  assert_eq(out("--city="), "all=, brief=, city=, size=1*, verbose=, tag=, words=, ")
+  assert_eq(out("--city=a=b --all=no"), "all=false, brief=, city=a=b, size=1*, verbose=, tag=, words=, ")
+  assert_eq(out("--town Laval"), "all=, brief=, city=Laval, size=1*, verbose=, tag=, words=, ")
+}
+
+fn test_short_options() {
+  assert_eq(out("-ab"), "all=true, brief=true, city=, size=1*, verbose=, tag=, words=, ")
+  assert_eq(out("-abcLaval"), "all=true, brief=true, city=Laval, size=1*, verbose=, tag=, words=, ")
+  assert_eq(out("-abc Laval"), "all=true, brief=true, city=Laval, size=1*, verbose=, tag=, words=, ")
+  assert_eq(out("-c=Laval -s5"), "all=, brief=, city=Laval, size=5, verbose=, tag=, words=, ")
+  assert_eq(out("-t Laval -a=false"), "all=false, brief=, city=Laval, size=1*, verbose=, tag=, words=, ")
+}
+
+fn test_counted_options() {
+  assert_eq(out("-vvv"), "all=, brief=, city=, size=1*, verbose=3, tag=, words=, ")
+  assert_eq(out("-v --verbose -av"), "all=true, brief=, city=, size=1*, verbose=3, tag=, words=, ")
+  assert_eq(out("--verbose=5 -v"), "all=, brief=, city=, size=1*, verbose=6, tag=, words=, ")
+  assert_eq(message(box(), "--verbose=x"), "error: --verbose takes a whole number, not \"x\"")
+  let few = cli.app("few").main(cli.command("few").option(at_most_two()).run(shows(["loud"])))
+  assert_eq(few.test("-ll").output, "loud=2 (typed)\n")
+  assert_eq(message(few, "-lll"), "error: --loud takes a whole number from 0 to 2, not \"3\"")
+}
+
+fn at_most_two() -> cli.Opt {
+  cli.option("loud").short_name("l").counted().between(0, 2)
+}
+
+fn test_repeated_options() {
+  assert_eq(out("--tag a --tag=b"), "all=, brief=, city=, size=1*, verbose=, tag=a|b, words=, ")
+  assert_eq(message(box(), "--city a --city b"), "error: --city is there twice")
+  let last = box().last_one_wins()
+  assert(last.test("--city a --city b").output.contains("city=b (typed)"))
+}
+
+fn test_words_and_two_dashes() {
+  assert_eq(out("a -a b -- -b --city"), "all=true, brief=, city=, size=1*, verbose=, tag=, words=a|b|-b|--city, ")
+  assert_eq(out("- ''"), "all=, brief=, city=, size=1*, verbose=, tag=, words=-|, ")
+}
+
+fn test_a_negative_number_is_a_value() {
+  assert_eq(out("-5 -1.5 --size -3"), "all=, brief=, city=, size=-3, verbose=, tag=, words=-5|-1.5, ")
+}
+
+fn test_a_value_that_looks_like_an_option() {
+  for line in ["--city --all", "--city -a", "--city --", "--city --ctiy", "--city", "--city -x"] {
+    assert_eq(message(box(), line), "error: --city needs <city> after it")
+  }
+  // It may be a mistake in the option's name, or the value.
+  assert(box().test("--city -x").errors.contains("help: if that's its value, write --city=-x\n"))
+  assert(box().test("--city --all").errors.contains("help: `box --help`"))
+  assert_eq(out("--city=-x"), "all=, brief=, city=-x, size=1*, verbose=, tag=, words=, ")
+  assert_eq(out("-c--all"), "all=, brief=, city=--all, size=1*, verbose=, tag=, words=, ")
+}
+
+fn test_values_that_may_start_with_a_dash() {
+  var args = cli.option("args").list()
+  args.dash_values = true
+  var all = cli.option("rest").list()
+  all.dash_values = true
+  all.take = 0
+  let app = cli.app("x").main(
+    cli.command("x").option(args).option(all).option(cli.option("q").bool()).run(shows(["args", "rest", "q"])),
+  )
+  assert_eq(app.test("--args --fast --args -q").output, "args=--fast|-q (typed)\nrest= ()\nq= ()\n")
+  assert_eq(app.test("--rest -x --y z -q").output, "args= ()\nrest=-x|--y|z (typed)\nq=true (typed)\n")
+}
+
+fn test_separators_pairs_and_several_values() {
+  var tags = cli.option("tags").list()
+  tags.separator = ","
+  var set = cli.option("set").list()
+  set.pairs = true
+  var point = cli.option("point").list().int()
+  point.take = 2
+  var files = cli.option("files").list()
+  files.take = 0
+  let app = cli.app("x").main(
+    cli.command("x").option(tags).option(set).option(point).option(files).option(cli.option("q").bool()).run(
+      shows(["tags", "set", "point", "files"]),
+    ),
+  )
+  assert_eq(
+    app.test("--tags a,b --tags c --set city=Laval --set n=1 --set n=2 --point 1 2").output,
+    "tags=a|b|c (typed)\nset=city=Laval|n=2 (typed)\npoint=1|2 (typed)\nfiles= ()\n",
+  )
+  assert(app.test("--files a b -- c").code == 2)
+  assert(app.test("--files a b -q").output.contains("files=a|b (typed)"))
+  assert(app.test("--files a b").output.contains("files=a|b (typed)"))
+  assert_eq(message(app, "--files -q"), "error: --files needs <files> after it")
+  assert_eq(message(app, "--files"), "error: --files needs <files> after it")
+  assert_eq(message(app, "--point 1"), "error: --point needs a whole number after it")
+  assert_eq(message(app, "--point=1"), "error: --point needs a whole number after it")
+  assert_eq(message(app, "--set city"), "error: --set takes a name and a value, like city=Laval, not \"city\"")
+}
+
+fn test_a_bad_item_of_a_list_is_pointed_at() {
+  var ids = cli.option("ids").list().int()
+  ids.separator = ","
+  let app = cli.app("x").main(cli.command("x").option(ids).run(shows(["ids"])))
+  assert_eq(
+    app.test("--ids=1,b,3,d").errors,
+    "error: --ids takes a whole number, not \"b\"\n\n  x --ids=1,b,3,d\n            ^\n\nhelp: write it like this: --ids 10\nhelp: `x --help` lists the options\n",
+  )
+}
+
+fn test_a_value_when_alone() {
+  var color = cli.option("color").one_of(["auto", "always", "never"]).default("auto")
+  color.when_alone = "always"
+  let app = cli.app("x").main(
+    cli.command("x").option(color.short_name("c")).argument(cli.argument("word")).run(shows(["color", "word"])),
+  )
+  assert_eq(app.test("").output, "color=auto (default)\nword= ()\n")
+  assert_eq(app.test("--color a").output, "color=always (typed)\nword=a (typed)\n")
+  assert_eq(app.test("-c a").output, "color=always (typed)\nword=a (typed)\n")
+  assert_eq(app.test("--color=never").output, "color=never (typed)\nword= ()\n")
+}
+
+fn test_turning_off() {
+  var color = cli.option("color").bool().default("true")
+  var cache = cli.option("cache").bool()
+  cache.negate = true
+  let app = cli.app("x").main(cli.command("x").option(color).option(cache).run(shows(["color", "cache"])))
+  assert_eq(app.test("--no-color").output, "color=false (typed)\ncache= ()\n")
+  assert_eq(app.test("--cache --color").output, "color=true (typed)\ncache=true (typed)\n")
+  assert_eq(app.test("--no-cache").output, "color=true (default)\ncache=false (typed)\n")
+  assert_eq(message(app, "--no-color=x"), "error: --no-color is a switch: it takes no value")
+}
+
+fn test_unknown_options() {
+  assert_eq(
+    box().test("--ctiy Laval").errors,
+    "error: there's no option --ctiy\n\n  box --ctiy ...\n      ^^^^^^\n\nhelp: did you mean --city?\nhelp: `box --help` lists the options\n",
+  )
+  assert_eq(
+    box().test("-axb").errors,
+    "error: there's no option -x\n\n  box -axb\n        ^\n\nhelp: to give it as an argument, put `--` before it\nhelp: `box --help` lists the options\n",
+  )
+  assert(box().test("-brief").errors.contains("did you mean --brief?"))
+  assert(box().guesses(0).test("--ctiy").errors.contains("put `--` before it"))
+  assert(box().guesses(3).test("--ctiyyy").errors.contains("did you mean --city?"))
+}
+
+fn test_abbreviations() {
+  let app = box().allow_abbreviations().add(cli.command("orders list").run(fn(_v) => cli.line("listed"))).add(
+    cli.command("other").run(fn(_v) => cli.line("other")),
+  )
+  assert(app.test("--cit Laval").output.contains("city=Laval (typed)"))
+  assert_eq(app.test("ord li").output, "listed\n")
+  assert_eq(message(app, "o"), "error: \"o\" could be orders or other")
+  let two = cli.app("x").allow_abbreviations().main(
+    cli.command("x").option(cli.option("limit")).option(cli.option("list").bool()).run(shows(["limit"])),
+  )
+  assert_eq(message(two, "--li"), "error: --li could be --limit or --list")
+  assert_eq(message(two, "--x"), "error: there's no option --x")
+}
+
+fn test_guesses_leave_hidden_options_out() {
+  var a = cli.option("color").bool().default("true")
+  var b = cli.option("colour").bool().default("true")
+  b.hidden = true
+  let app = cli.app("x").main(cli.command("x").option(a).option(b).option(cli.option("maximum")).run(shows([])))
+  assert(app.test("--no-colou").errors.contains("did you mean --no-color?"), app.test("--no-colou").errors)
+  // The start of a longer name is a guess too.
+  assert(app.test("--max").errors.contains("did you mean --maximum?"), app.test("--max").errors)
+}
+
+// ================================================================ arguments
+
+fn copy() -> cli.App {
+  cli.app("copy").main(
+    cli.command("copy").argument(cli.argument("from").list().must()).argument(cli.argument("to").must()).run(
+      shows(["from", "to"]),
+    ),
+  )
+}
+
+fn test_the_last_argument_gets_its_word() {
+  assert_eq(copy().test("a b c").output, "from=a|b (typed)\nto=c (typed)\n")
+  assert_eq(message(copy(), "a"), "error: <to> is missing")
+  assert_eq(message(copy(), ""), "error: <from>, <to> are missing")
+}
+
+fn test_too_many_arguments() {
+  let app = cli.app("x").main(
+    cli.command("x").argument(cli.argument("id").must()).argument(cli.argument("note")).run(shows(["id", "note"])),
+  )
+  assert_eq(app.test("1").output, "id=1 (typed)\nnote= ()\n")
+  assert_eq(app.test("1 2").output, "id=1 (typed)\nnote=2 (typed)\n")
+  assert_eq(message(app, "1 2 3"), "error: \"3\" is one argument too many")
+}
+
+fn test_counts_of_items() {
+  var two = cli.argument("pair").list()
+  two.min_items = 2
+  two.max_items = 3
+  var app = cli.app("x").main(cli.command("x").argument(two).run(shows(["pair"])))
+  assert_eq(app.test("a b").output, "pair=a|b (typed)\n")
+  assert_eq(message(app, "a"), "error: <pair> takes at least 2 values")
+  assert_eq(message(app, "a b c d"), "error: <pair> takes at most 3 values")
+
+  // The ones after it get what's over.
+  app = cli.app("x").main(
+    cli.command("x").argument(two).argument(cli.argument("last")).run(shows(["pair", "last"])),
+  )
+  assert_eq(app.test("a b c d").output, "pair=a|b|c (typed)\nlast=d (typed)\n")
+
+  two.required = true
+  app = cli.app("x").main(
+    cli.command("x").argument(cli.argument("first").must()).argument(two).run(shows(["first", "pair"])),
+  )
+  assert_eq(app.test("a b c").output, "first=a (typed)\npair=b|c (typed)\n")
+}
+
+fn test_everything_after_the_first_word() {
+  var rest = cli.argument("command").list()
+  rest.rest = true
+  let app = cli.app("x").main(
+    cli.command("x").option(cli.option("a").bool()).argument(rest).run(shows(["a", "command"])),
+  )
+  assert_eq(app.test("-a ls -a --all -- x").output, "a=true (typed)\ncommand=ls|-a|--all|--|x (typed)\n")
+}
+
+fn test_what_comes_after_two_dashes_apart() {
+  var last = cli.argument("command").list()
+  last.last = true
+  let app = cli.app("x").main(
+    cli.command("x").argument(cli.argument("name")).argument(last).run(shows(["name", "command"])),
+  )
+  assert_eq(app.test("a -- ls -l").output, "name=a (typed)\ncommand=ls|-l (typed)\n")
+  assert_eq(app.test("-- ls").output, "name= ()\ncommand=ls (typed)\n")
+  assert(app.test("-h").output.contains("Usage: x [options] [<name>] [-- <command>...]"))
+}
+
+fn test_a_raw_command() {
+  var run = cli.command("run").argument(cli.argument("words").list()).run(shows(["words"]))
+  run.raw = true
+  assert_eq(cli.app("x").add(run).test("run --help -- -x").output, "words=--help|--|-x (typed)\n")
+}
+
+// ================================================================ commands
+
+fn nested() -> cli.App {
+  cli.app("shop").add(cli.command("orders list").alias("ls").run(fn(_v) => cli.line("list"))).add(
+    cli.command("orders show").argument(cli.argument("id").must().int()).run(shows(["id"])),
+  ).add(cli.command("orders").option(cli.option("shop").default("1"))).add(cli.command("hide me").hide().run(fn(_v) => cli.line("hidden")))
+}
+
+fn test_commands_inside_commands() {
+  assert_eq(nested().test("orders list").output, "list\n")
+  assert_eq(nested().test("orders ls").output, "list\n")
+  assert_eq(nested().test("orders --shop 2 show 7").output, "id=7 (typed)\n")
+  assert_eq(nested().test("hide me").output, "hidden\n")
+}
+
+fn test_unknown_commands() {
+  assert_eq(
+    nested().test("orders lits").errors,
+    "error: there's no command \"lits\"\n\n  shop orders lits\n              ^^^^\n\nhelp: did you mean list?\nhelp: `shop orders --help` lists the commands\n",
+  )
+  assert_eq(message(nested(), "zzz"), "error: there's no command \"zzz\"")
+  // `--` says that what follows are arguments, and there are none here.
+  assert_eq(message(nested(), "-- orders"), "error: \"orders\" is one argument too many")
+}
+
+fn test_a_program_that_is_a_command_too() {
+  let app = nested().main(cli.command("shop").argument(cli.argument("word")).run(shows(["word"])))
+  assert_eq(app.test("hello").output, "word=hello (typed)\n")
+  assert_eq(app.test("orders list").output, "list\n")
+  assert(app.test("-h").output.contains("Usage: shop [options] [<word>] [<command>]"))
+}
+
+fn test_commands_of_somebody_else() {
+  let app = nested().otherwise(fn(args) => cli.line("plugin: {args.join(" ")}"))
+  assert_eq(app.test("weather --city Laval -- x").output, "plugin: weather --city Laval -- x\n")
+  assert_eq(app.test("orders nothing").code, 2)
+  let broken = nested().otherwise(fn(args) -> ! {
+    return NotFound("no plugin {args[0]}")
+  })
+  assert_eq(broken.test("weather").code, 66)
+}
+
+// ================================================================ rules between options
+
+// `x` with -a, -b, -c, --format, and the rules of `change`.
+fn ruled(change: fn(cli.Cmd) -> cli.Cmd) -> cli.App {
+  let c = cli.command("x").option(cli.option("a").bool()).option(cli.option("b").bool()).option(cli.option("c").from_env("X_C")).option(
+    cli.option("format").default("text"),
+  )
+  cli.app("x").main(change(c).run(fn(_v) => cli.line("ok")))
+}
+
+fn test_options_that_exclude_each_other() {
+  let app = ruled(fn(c) {
+    var o = cli.option("json").bool()
+    o.excludes = ["a", "format"]
+    c.option(o)
+  })
+  assert_eq(app.test("--json -b").output, "ok\n")
+  assert_eq(
+    app.test("-a --json").errors,
+    "error: --json can't go with -a\n\n  x -a --json\n       ^^^^^^\n\nhelp: `x --help` lists the options\n",
+  )
+  let alone = ruled(fn(c) {
+    var o = cli.option("version-only").bool()
+    o.excludes = ["*"]
+    c.option(o)
+  })
+  assert_eq(alone.test("--version-only").code, 0)
+  assert_eq(message(alone, "--version-only -b"), "error: --version-only can't go with -b")
+}
+
+fn test_options_that_need_each_other() {
+  let app = ruled(fn(c) {
+    var o = cli.option("sign").bool()
+    o.needs = ["c"]
+    c.option(o)
+  })
+  assert_eq(message(app, "--sign"), "error: --sign needs -c <c> too")
+  assert_eq(app.test("--sign -c key").code, 0)
+  assert_eq(app.env({"X_C": "key"}).test("--sign").code, 0)
+}
+
+fn test_required_in_some_cases() {
+  let app = ruled(fn(c) {
+    var o = cli.option("columns")
+    o.required_if = ["format=csv", "b"]
+    var p = cli.option("why")
+    p.required_unless = ["a", "format=text"]
+    c.option(o).option(p)
+  })
+  assert_eq(app.test("").code, 0)
+  assert_eq(message(app, "-b"), "error: --columns <columns> is missing")
+  assert_eq(message(app, "--format csv -a"), "error: --columns <columns> is missing")
+  assert_eq(message(app, "--format json"), "error: --why <why> is missing")
+  assert_eq(app.test("--format csv -a --columns x").code, 0)
+}
+
+// `problems()` says so, and the program goes on as if it weren't given.
+fn test_a_rule_about_an_option_that_is_not_there() {
+  let app = ruled(fn(c) {
+    var o = cli.option("why")
+    o.required_if = ["nothing"]
+    c.option(o)
+  })
+  assert_eq(app.problems(), ["x: why names `nothing`, and there's no such option"])
+  assert_eq(app.call([]), 0)
+}
+
+fn test_groups_of_options() {
+  let one = ruled(fn(c) {
+    var d = c
+    d.at_most_one = ["a b"]
+    d
+  })
+  assert_eq(message(one, "-a -b"), "error: -b can't go with -a")
+  assert_eq(one.test("-a").code, 0)
+
+  let least = ruled(fn(c) {
+    var d = c
+    d.at_least_one = ["a c"]
+    d
+  })
+  assert_eq(message(least, "-b"), "error: one of these is needed: -a, -c <c>")
+  assert_eq(least.test("-a").code, 0)
+
+  let both = ruled(fn(c) {
+    var d = c
+    d.together = ["a c"]
+    d
+  })
+  assert_eq(message(both, "-a"), "error: -a needs -c <c> too")
+  assert_eq(both.test("-a -c x").code, 0)
+  assert_eq(both.test("-b").code, 0)
+}
+
+// ================================================================ the environment
+
+fn test_values_from_the_environment() {
+  let c = cli.command("x").option(cli.option("limit").int().from_env("LIMIT").default("5")).option(cli.option("tag").list()).option(
+    cli.option("dry-run").bool(),
+  ).argument(cli.argument("id").from_env("ID"))
+  let app = cli.app("x").env_prefix("X_").main(c.run(shows(["limit", "tag", "dry-run", "id"])))
+  assert_eq(app.test("").output, "limit=5 (default)\ntag= ()\ndry-run= ()\nid= ()\n")
+  let set = app.env({"LIMIT": "7", "X_TAG": "a,b", "X_DRY_RUN": "yes", "ID": "3"})
+  assert_eq(set.test("").output, "limit=7 (environment)\ntag=a|b (environment)\ndry-run=true (environment)\nid=3 (environment)\n")
+  assert(set.test("--limit 9").output.starts_with("limit=9 (typed)"))
+  assert_eq(
+    message(app.env({"LIMIT": "many"}), ""),
+    "error: LIMIT (for --limit) takes a whole number, not \"many\"",
+  )
+}
+
+// ================================================================ secrets and hostile text
+
+fn test_a_secret_is_never_repeated() {
+  var pin = cli.option("pin").int().from_env("PIN")
+  pin.secret = true
+  let app = cli.app("x").main(cli.command("x").option(pin).option(cli.option("n").int()).run(shows([])))
+  assert_eq(
+    app.test("--pin 12a").errors,
+    "error: --pin takes a whole number\n\n  x --pin ***\n          ^^^\n\nhelp: write it like this: --pin 10\nhelp: `x --help` lists the options\n",
+  )
+  let after = app.test("--pin=1234 -n x").errors
+  assert(after.contains("  x --pin=*** -n x\n"), after)
+  let from_env = app.env({"PIN": "12a"}).test("").errors
+  assert(from_env.starts_with("error: PIN (for --pin) takes a whole number\n"), from_env)
+}
+
+fn test_codes_for_the_terminal_are_written_out() {
+  let esc = String.from_bytes([27]) ?? ""
+  let r = nested().test_args(["{esc}[2Ja\n\t\rb"])
+  assert(not r.errors.contains(esc))
+  assert(r.errors.contains("\\x1b[2Ja\\n\\t\\rb"), r.errors)
+}
+
+fn test_long_lines_and_quotes() {
+  let app = box().width(40)
+  let long = "a".repeat(80)
+  assert(app.test("{long} {long} -s x").errors.contains("\n  box ... -s x\n             ^\n"))
+  assert(app.test("{long} -s {long}x").errors.contains("\n  box ... -s {"a".repeat(20)}...\n             {"^".repeat(23)}\n"))
+  assert(app.test("{long} --size={long}").errors.contains("\n  box ... --size={"a".repeat(13)}...\n                 {"^".repeat(16)}\n"))
+  assert(app.test("-a --{long}").errors.contains("\n  box ... -a --{"a".repeat(18)}...\n             {"^".repeat(23)}\n"), app.test("-a --{long}").errors)
+  assert(box().test_args(["it's", "", "-s", "a b"]).errors.contains("\n  box 'it'\\''s' '' -s 'a b'\n                      ^^^^^\n"))
+  assert(box().test_args(["-s", "é".repeat(70)]).errors.contains("\"{"é".repeat(60)}...\""))
+  assert(box().longest_quote(5).test("-s 1234567").code == 0)
+  assert(box().longest_quote(5).test("-s 123456x").errors.contains("not \"12345...\""))
+  // A long list: the arrow is at its item, and what's around it is shown.
+  var ids = cli.option("ids").list().int()
+  ids.separator = ","
+  let lists = cli.app("x").width(40).main(cli.command("x").option(ids).run(shows([])))
+  let text = "1111,".repeat(20) + "oops," + "2222,".repeat(20) + "3"
+  assert(
+    lists.test("--ids={text}").errors.contains("\n  x ...1,1111,1111,oops,2222,222...\n                   ^^^^\n"),
+    lists.test("--ids={text}").errors,
+  )
+}
+
+// Whatever the words are, there's an answer, soon, and in few letters.
+fn test_hostile_lines() {
+  let long = "x".repeat(300_000)
+  for args in [
+    [long], ["--{long}"], ["--{long}={long}"], ["-{long}"], ["--city", long, "--size", long], ["-c{long}", "-s{long}"],
+    ["=", "-=", "--=", "--=x", "-a=", "---", "--city="], ["'", "\"", "\\", "$(ls)", "`ls`"],
+  ] {
+    let r = box().test_args(args)
+    assert(r.errors.len() < 700, "{r.errors.len()} bytes of errors")
+  }
+
+  var many: List[String] = []
+  for i in 0..50_000 {
+    many.push(i % 2 == 0 ? "-v" : "word")
+  }
+  assert(box().test_args(many).output.contains("verbose=25000"))
+  many.push("--nope")
+  assert(box().test_args(many).errors.len() < 700)
+}

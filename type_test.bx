@@ -1,0 +1,456 @@
+/*
+  type_test.bx: commands that are types: every kind of field, the attributes,
+  options that types share, hooks, exit codes, and what a command can say.
+*/
+
+import cli.{Argument, Command, Include, Option, Options}
+import fields
+import process
+import time
+
+// ================================================================ every kind of field
+
+#[Command(name: "all")]
+type AllKinds {
+  text: String
+  n: Int
+  ratio: Float
+  price: Decimal
+  yes: Bool
+  day: time.Time
+  every: time.Duration
+
+  fn handle(self) -> ! {
+    cli.line("{self.text} {self.n} {self.ratio} {self.price} {self.yes} {self.day.iso()} {self.every.in_seconds()}")
+  }
+}
+
+#[Command]
+type WithDefaults {
+  city: String = "Montreal"
+  max_orders: Int = 10
+  ratio: Float = 0.5
+  price: Decimal = 19.90
+  color: Bool = true
+  every: time.Duration = time.Duration(90_000_000_000)
+  tags: List[String] = ["new", "a \"b\""]
+  sizes: List[Int] = [1, 2]
+  waits: List[time.Duration] = [time.Duration(1_000_000_000)]
+  labels: Map[String, String] = {"lang": "fr"}
+  counts: Map[String, Int] = {"a": 1}
+  flags: Map[String, Bool] = {"x": true}
+
+  fn handle(self) -> ! {
+    cli.line("{self.city} {self.max_orders} {self.ratio} {self.price} {self.color} {self.every.text()}")
+    cli.line("{self.tags.join("|")} {self.sizes.len()} {self.waits.len()} {self.labels["lang"] ?? ""} {self.counts["a"] ?? 0} {self.flags["x"] ?? false}")
+  }
+}
+
+#[Command]
+type Optional {
+  city: String?
+  limit: Int?
+  ratio: Float?
+  on: Bool?
+  day: time.Time?
+  tags: List[String]
+  labels: Map[String, Int]
+  days: List[time.Time]
+
+  #[Option(short: "v", count: true)]
+  verbose: Int
+
+  fn handle(self) -> ! {
+    let day = match self.day {
+      some(d) -> d.format("YYYY-MM-DD")
+      none -> "-"
+    }
+    cli.line("{self.city ?? "-"} {self.limit ?? -1} {self.ratio ?? -1.0} {self.on ?? false} {day} {self.tags.len()} {self.labels["a"] ?? 0} {self.days.len()} {self.verbose}")
+  }
+}
+
+fn kinds() -> cli.App {
+  cli.app("kinds").add(AllKinds.command()).commands([WithDefaults.command(), Optional.command()])
+}
+
+fn test_fields_without_a_default_are_required() {
+  assert_eq(
+    kinds().test("all --text a -n 2 --ratio 1e3 --price 5.10 --yes --day 2026-12-17 --every 1m30s").output,
+    "a 2 1000.0 5.10 true 2026-12-17T00:00:00Z 90\n",
+  )
+  // A switch that isn't there is off.
+  assert(
+    kinds().test("all").errors.starts_with(
+      "error: --text <text>, -n <number>, --ratio <number>, --price <number>, --day <date>, --every <time> are missing\n",
+    ),
+  )
+}
+
+fn test_defaults_come_from_the_type() {
+  let r = kinds().test("with-defaults")
+  assert_eq(r.output, "Montreal 10 0.5 19.90 true 1m30s\nnew|a \"b\" 2 1 fr 1 true\n")
+  let h = kinds().test("with-defaults --help").output
+  for text in [
+    "--max-orders <number>", "[default: 10]", "[default: 0.5]", "[default: 19.90]", "--[no-]color", "[default: true]",
+    "[default: 1m30s]", "[default: 1, 2]", "[default: 1s]", "[default: lang=fr]", "[default: a=1]", "[default: x=true]",
+  ] {
+    assert(h.contains(text), "{text} isn't in {h}")
+  }
+  assert(kinds().test("with-defaults --no-color --tags x").output.contains("false 1m30s\nx 2"))
+}
+
+fn test_optional_fields() {
+  assert_eq(kinds().test("optional").output, "- -1 -1.0 false - 0 0 0 0\n")
+  assert_eq(
+    kinds().test("optional --city '\"Laval\"' --limit 3 --ratio 2 --on --day 2026-12-17 --tags a --tags b --labels a=4 --days 2026-01-01 -vv").output,
+    "\"Laval\" 3 2.0 true 2026-12-17 2 4 1 2\n",
+  )
+}
+
+// ================================================================ the attributes
+
+#[Command(
+  name: "export",
+  about: "Writes the orders",
+  details: "Writes every order, in one file.",
+  examples: ["shop export a.csv --format csv"],
+  aliases: ["x"],
+  heading: "Files",
+  at_most_one: ["quiet loud"],
+)]
+type Export {
+  #[Argument(help: "Where to", value: "path", env: "EXPORT_TO", kind: "file", extensions: ["csv"])]
+  to: String
+
+  #[Argument(help: "Which ones", min: 1, max: 9, max_items: 3)]
+  ids: List[Int]
+
+  #[Option(help: "How it's written", choices: ["csv", "json"], any_case: true, short: "f", name: "format", aliases: ["as"])]
+  shape: String = "csv"
+
+  #[Option(help: "At most this big", kind: "size", required: true)]
+  most: Int = 0
+
+  #[Option(deprecated: "use --format")]
+  old: Bool
+
+  #[Option(env: "TOKEN", secret: true)]
+  token: String = "s3cret"
+
+  quiet: Bool
+  loud: Bool
+
+  fn handle(self) -> ! {
+    cli.line("{self.to} {self.ids.len()} {self.shape} {self.most} {self.token} {cli.source("token")}/{cli.source("shape")}/{cli.source("nothing")}")
+  }
+}
+
+fn test_attributes() {
+  let app = cli.app("shop").add(Export.command())
+  assert_eq(
+    app.test("x a.csv 1 2 --as JSON --most 2KiB").output,
+    "a.csv 2 json 2048 s3cret default/typed/\n",
+  )
+  assert_eq(app.test("export a.csv -f xml --most 1").code, 2)
+  assert_eq(app.test("export a.csv 1 2 3 4 --most 1").code, 2)
+  assert_eq(app.test("export a.csv 10 --most 1").code, 2)
+  assert_eq(app.test("export a.csv --quiet --loud --most 1").code, 2)
+  assert(app.test("export a.csv").errors.starts_with("error: --most <size> is missing\n"))
+  let old = app.env({"TOKEN": "abc", "EXPORT_TO": "b.csv"}).test("export --old --most 1")
+  assert_eq(old.output, "b.csv 0 csv 1 abc environment/default/\n")
+  assert_eq(old.errors, "warning: --old is deprecated: use --format\n")
+  let h = app.test("export --help").output
+  assert(not h.contains("s3cret"))
+  assert(app.test("").output.contains("Files:\n  export, x   Writes the orders"), app.test("").output)
+}
+
+// The attributes are types too: what each one is when nobody says.
+fn test_what_an_attribute_is_without_settings() {
+  assert_eq(Command(), Command(name: "", raw: false, together: []))
+  assert_eq(Option(), Option(take: 1, separator: "", everywhere: false))
+  assert_eq(Argument(), Argument(rest: false, last: false, required: false))
+}
+
+fn test_the_text_of_a_type_that_cannot_be_filled() {
+  assert(fields.unfilled("Order").contains("can't fill Order"))
+}
+
+// ================================================================ options that types share
+
+#[Options]
+type Everywhere {
+  #[Option(short: "v", count: true, help: "Says more")]
+  verbose: Int = 0
+  lang: String = "fr"
+}
+
+#[Options]
+type Output {
+  #[Option(short: "o", choices: ["table", "json"])]
+  output: String = "table"
+  indent: Int = 2
+}
+
+#[Command(name: "orders", about: "Orders")]
+type Orders {
+  #[Option(everywhere: true, help: "Which shop")]
+  shop: Int = 1
+}
+
+#[Command(name: "orders list")]
+type ListOrders {
+  #[Include]
+  shown: Output = Output(indent: 4)
+
+  city: String = "Montreal"
+
+  fn handle(self) -> ! {
+    let all = Everywhere.given()
+    cli.line("{self.city} {self.shown.output} {self.shown.indent} {all.verbose} {all.lang} {Orders.given().shop} {Output.given().output}")
+  }
+}
+
+fn shared() -> cli.App {
+  cli.app("shop").options(Everywhere.options()).add(Orders.command()).add(ListOrders.command())
+}
+
+fn test_shared_options() {
+  assert_eq(shared().test("orders list").output, "Montreal table 4 0 fr 1 table\n")
+  assert_eq(
+    shared().test("-v orders --shop 3 list -v -o json --lang en --city Laval").output,
+    "Laval json 4 2 en 3 json\n",
+  )
+  assert_eq(shared().test("orders list --indent 8").output, "Montreal table 8 0 fr 1 table\n")
+  let h = shared().test("orders list --help").output
+  assert(h.contains("Options for every command:\n      --shop <number>"), h)
+}
+
+fn test_a_type_without_handle_shows_its_help() {
+  let r = shared().test("orders")
+  assert_eq(r.code, 0)
+  assert(r.output.starts_with("Orders\n\nUsage: shop orders [options] [<command>]\n"), r.output)
+}
+
+fn test_values_outside_a_command_are_the_defaults() {
+  assert_eq(Everywhere.given().lang, "fr")
+  assert_eq(Orders.given().shop, 1)
+  assert_eq(cli.source("lang"), "")
+}
+
+// test-panic: AllKinds.given() works in a command that has these options
+fn test_values_outside_a_command_without_defaults() {
+  print(AllKinds.given().n)
+}
+
+#[Options]
+type NoDefaults {
+  city: String
+}
+
+// test-panic: NoDefaults can't be made without values
+fn test_shared_options_need_defaults() {
+  print(NoDefaults.options().len())
+}
+
+// test-panic: NoDefaults.given() works in a command that has these options
+fn test_shared_values_without_defaults() {
+  print(NoDefaults.given().city)
+}
+
+#[Command]
+type Needy {
+  #[Include]
+  held: NoDefaults
+}
+
+// test-panic: Needy can't be made without values
+fn test_included_options_need_defaults() {
+  print(cli.app("x").add(Needy.command()).test("needy").code)
+}
+
+#[Command]
+type Strange {
+  matrix: List[List[Int]]
+}
+
+// test-panic: the field `matrix` of Strange is a List[List[Int]]
+fn test_a_field_no_option_can_fill() {
+  print(cli.app("x").add(Strange.command()).test("strange").code)
+}
+
+// ================================================================ hooks
+
+fn note(text: String) -> fn(cli.Call) -> ! {
+  fn(call) => cli.line("{text} {call.command}")
+}
+
+fn test_hooks_run_around_the_command() {
+  let list = cli.command("orders list").before(note("list before")).after(fn(_c, code) => cli.line("list after {code}")).run(fn(_v) => cli.line("list"))
+  let app = cli.app("shop").before(note("app before")).after(fn(call, code) => cli.line("app after {code} {call.args.join(" ")}")).add(cli.command("orders").before(note("orders before"))).add(list)
+  assert_eq(
+    app.test("orders list").output,
+    "app before orders list\norders before orders list\nlist before orders list\nlist\nlist after 0\napp after 0 orders list\n",
+  )
+}
+
+fn test_hooks_said_before_the_main_command() {
+  let app = cli.app("x").before(note("first")).main(cli.command("x").before(note("second")).run(fn(_v) => cli.line("ran")))
+  assert_eq(app.test("").output, "first \nsecond \nran\n")
+}
+
+fn test_a_hook_can_stop_the_command() {
+  let app = cli.app("shop").before(fn(call) -> ! {
+    if call.values.on("dry") {
+      return Forbidden("not today")
+    }
+  }).after(fn(_c, code) => cli.line("after {code}")).add(
+    cli.command("go").option(cli.option("dry").bool()).run(fn(_v) => cli.line("went")),
+  )
+  assert_eq(app.test("go").output, "went\nafter 0\n")
+  let r = app.test("go --dry")
+  assert_eq(r.output, "after 77\n")
+  assert_eq(r.errors, "error: not today\n")
+  assert_eq(r.code, 77)
+}
+
+fn test_a_hook_after_can_fail() {
+  let app = cli.app("shop").after(fn(_c, _code) -> ! {
+    return Unavailable("no log")
+  }).main(cli.command("shop").run(fn(v) -> ! {
+    if v.source("n") == "typed" {
+      cli.exit(4)
+    }
+  }).option(cli.option("n").bool()))
+  assert_eq(app.test("").code, 69)
+  assert_eq(app.test("-n").code, 4)
+}
+
+// ================================================================ failures and exit codes
+
+fn failing(act: fn(cli.Values) -> !) -> cli.App {
+  cli.app("x").main(cli.command("x").option(cli.option("city")).run(act))
+}
+
+fn test_exit_codes_of_failures() {
+  let kinds = ["NotFound", "Invalid", "Unauthorized", "Forbidden", "Conflict", "Unavailable", "Failed"]
+  let codes = [66, 65, 77, 77, 75, 69, 1]
+  for i in 0..kinds.len() {
+    let kind = kinds[i]
+    let app = failing(fn(_v) -> ! {
+      match kind {
+        "NotFound" -> return NotFound("no")
+        "Invalid" -> return Invalid("no", {"city": "is empty"})
+        "Unauthorized" -> return Unauthorized("no")
+        "Forbidden" -> return Forbidden("no")
+        "Conflict" -> return Conflict("no")
+        "Unavailable" -> return Unavailable("no")
+        _ -> return error("no")
+      }
+    })
+    let r = app.test("")
+    assert_eq(r.code, codes[i])
+    assert_eq(r.errors, kind == "Invalid" ? "error: no\n  city: is empty\n" : "error: no\n")
+    assert_eq(app.exit_code(kind, 9).test("").code, 9)
+  }
+}
+
+fn test_exit_and_stop() {
+  assert_eq(failing(fn(_v) => cli.exit(3)).test(""), cli.Ran(3, "", ""))
+  assert_eq(failing(fn(_v) => cli.stop("the shop is closed", 4)).test(""), cli.Ran(4, "", "error: the shop is closed\n"))
+  assert_eq(failing(fn(_v) => cli.exit(3)).exit_code("usage", 64).test("--nope").code, 64)
+}
+
+fn test_refusing_a_value() {
+  let app = failing(fn(_v) => cli.refuse("city", "there's no shop in Laval"))
+  let r = app.test("--city Laval")
+  assert_eq(r.code, 2)
+  assert(r.errors.starts_with("error: there's no shop in Laval\n\n  x --city Laval\n           ^^^^^\n"), r.errors)
+  assert(app.test("").errors.starts_with("error: there's no shop in Laval\nhelp:"))
+  let other = failing(fn(_v) => cli.refuse("nothing", "no"))
+  assert(other.test("").errors.starts_with("error: no\nhelp:"))
+}
+
+fn test_deprecated_commands() {
+  let app = cli.app("x").add(cli.command("old").deprecate("use new").run(fn(_v) => cli.line("done")))
+  let r = app.test("old")
+  assert_eq(r.output, "done\n")
+  assert_eq(r.errors, "warning: old is deprecated: use new\n")
+}
+
+// ================================================================ what a command says
+
+fn speaker() -> cli.App {
+  failing(fn(_v) {
+    cli.line("plain")
+    cli.info("good")
+    cli.warn("careful")
+    cli.alert("bad")
+  })
+}
+
+fn test_lines_go_to_their_output() {
+  let r = speaker().test("")
+  assert_eq(r.output, "plain\ngood\n")
+  assert_eq(r.errors, "careful\nbad\n")
+}
+
+fn test_lines_have_the_colors_of_the_program() {
+  let esc = String.from_bytes([27]) ?? ""
+  let r = speaker().colors("always").style(cli.Style(info: "34", error: "")).test("")
+  assert_eq(r.output, "plain\n{esc}[34mgood{esc}[0m\n")
+  assert_eq(r.errors, "{esc}[33mcareful{esc}[0m\nbad\n")
+}
+
+fn test_lines_of_other_processes_are_kept_too() {
+  let app = failing(fn(_v) {
+    let p = spawn say_it("from a process")
+    p.wait()
+  })
+  assert_eq(app.test("").output, "from a process\n")
+}
+
+fn say_it(text: String) {
+  cli.line(text)
+}
+
+fn test_lines_without_a_test_go_to_the_screen() {
+  let left = process.get("cli.capture") ?? "nothing"
+  assert_eq(left, "nothing")
+  process.remove("cli.painted")
+  cli.info("shown as it is")
+  cli.warn("shown on the error output")
+  assert_eq(cli.app("x").call(["--help"]), 0)
+}
+
+fn test_running_the_program_itself() {
+  // The arguments are those of `binx test`, so the program takes anything.
+  var all = cli.command("x").argument(cli.argument("words").list()).run(fn(_v) => cli.exit(3))
+  all.raw = true
+  let ended: Channel[Int] = channel(1)
+  var app = cli.app("x").main(all)
+  app.leave = fn(code) => ended.send(code)
+  app.run()
+  assert_eq(ended.receive() ?? 0, 3)
+}
+
+// ================================================================ reading values by name
+
+fn test_values_by_name() {
+  let app = cli.app("x").main(
+    cli.command("x").option(cli.option("n").int()).option(cli.option("f").float()).option(cli.option("price").decimal()).option(
+      cli.option("on").bool(),
+    ).option(cli.option("day").time()).option(cli.option("wait").duration()).run(fn(v) {
+      cli.line("{v.int("n") ?? 0} {v.float("f") ?? 0.0} {v.decimal("price") ?? 0} {v.on("on")} {v.text("day") ?? "-"} {v.text("wait") ?? "-"}")
+    }),
+  )
+  assert_eq(app.test("").output, "0 0.0 0 false - -\n")
+  assert_eq(
+    app.test("-n 2 -f 1.5 --price 9.99 --on --day 2026-12-17 --wait 1s").output,
+    "2 1.5 9.99 true 2026-12-17T00:00:00Z 1000000000\n",
+  )
+}
+
+// test-panic: there is no option or argument `nothing` here
+fn test_a_name_that_is_not_there() {
+  print(failing(fn(v) => cli.line(v.text("nothing") ?? "")).test("").code)
+}

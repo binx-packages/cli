@@ -1,0 +1,333 @@
+/*
+  shell_test.bx: what the program answers when somebody presses Tab, the
+  scripts for the shells, man pages, Markdown, and the checks of the program
+  itself. The scripts run in the real shells in interop/shells.py.
+*/
+
+import checks
+import cli
+import complete
+
+fn ids(typed: String) -> List[String] {
+  typed == "x" ? [] : ["17\tMontreal", "18\tLaval", "20"]
+}
+
+fn shop() -> cli.App {
+  var color = cli.option("color").bool().default("true").help("In color")
+  color.negate = true
+  var tags = cli.option("tags").list().one_of(["new", "old", "rush"])
+  tags.separator = ","
+  var folder = cli.option("to").short_name("t")
+  folder.form = "folder"
+  var file = cli.argument("file")
+  file.form = "file"
+  file.extensions = ["csv", "tsv"]
+  var last = cli.argument("rest").list().one_of(["after"])
+  last.last = true
+  var state = cli.option("state").short_name("s").one_of(["open", "paid", "to ship"])
+  state.any_case = true
+  var many = cli.option("many").list().one_of(["a1", "a2"])
+  many.take = 0
+  var secret = cli.option("trace").bool()
+  secret.hidden = true
+
+  let list = cli.command("orders list").about("Lists: the orders").option(state).option(color).option(tags).option(many).option(secret).option(
+    cli.option("n").int(),
+  ).option(cli.option("q").bool()).run(fn(_v) {})
+  cli.app("shop").add(cli.command("orders").about("Orders")).add(list).add(
+    cli.command("orders show").argument(cli.argument("id").must()).argument(last).complete("id", ids).run(fn(_v) {}),
+  ).add(cli.command("orders hidden").hide().run(fn(_v) {})).add(
+    cli.command("import").argument(file).option(folder).run(fn(_v) {}),
+  )
+}
+
+// What zsh and fish get for these words, the last one being typed.
+fn asked(words: List[String]) -> String {
+  var args = [complete.WORD, "zsh"]
+  for w in words {
+    args.push(w)
+  }
+  shop().test_args(args).output.replace("\n", ";")
+}
+
+fn bash(line: String) -> String {
+  shop().test_args([complete.WORD, "bash", line, " \t\"'><=;|&(:"]).output.replace("\n", ";")
+}
+
+fn test_commands() {
+  assert_eq(asked([""]), "orders\tOrders;import;help\tShows a command's help;completion\tWrites the script that completes commands with the Tab key;:;")
+  assert_eq(asked(["orders", ""]), "list\tLists: the orders;show;:;")
+  assert_eq(asked(["orders", "l"]), "list\tLists: the orders;:;")
+  assert_eq(asked(["nothing", ""]), ":;")
+  assert_eq(asked([]), ":;")
+  assert_eq(shop().test_args([complete.WORD]).output, ":\n")
+}
+
+fn test_options() {
+  assert_eq(
+    asked(["orders", "list", "-"]),
+    "--state;--color\tIn color;--no-color\tIn color;--tags;--many;-n;-q;--help\tShows this help;:;".replace("--color\tIn color;--no-color", "--no-color"),
+  )
+  assert_eq(asked(["orders", "list", "--sta"]), "--state;:;")
+  assert_eq(asked(["orders", "list", "--state", "open", "--sta"]), ":;")
+  assert_eq(asked(["orders", "list", "--nope=x"]), ":;")
+  assert_eq(asked(["orders", "list", "--state", "bad", "--"]), ":;")
+}
+
+fn test_values() {
+  assert_eq(asked(["orders", "list", "--state", ""]), "open;paid;to ship;:;")
+  assert_eq(asked(["orders", "list", "--state", "O"]), "open;:;")
+  assert_eq(asked(["orders", "list", "--state=p"]), "--state=paid;:;")
+  assert_eq(asked(["orders", "list", "-s=p"]), "-s=paid;:;")
+  assert_eq(asked(["orders", "list", "-sp"]), "-spaid;:;")
+  assert_eq(asked(["orders", "list", "--color="]), "--color=true;--color=false;:;")
+  assert_eq(asked(["orders", "list", "--tags", "new,r"]), "new,rush;:;")
+  assert_eq(asked(["orders", "list", "--tags=new,"]), "--tags=new,new;--tags=new,old;--tags=new,rush;:;")
+  assert_eq(asked(["orders", "list", "--many", "a1", "a"]), "a1;a2;:;")
+  assert_eq(asked(["orders", "list", "--many", "a1", "--sta"]), "--state;:;")
+}
+
+fn test_values_from_a_function() {
+  assert_eq(asked(["orders", "show", ""]), "17\tMontreal;18\tLaval;20;:;")
+  assert_eq(asked(["orders", "show", "1"]), "17\tMontreal;18\tLaval;:;")
+  assert_eq(asked(["orders", "show", "17", ""]), ":;")
+  assert_eq(asked(["orders", "show", "17", "--", ""]), "after;:;")
+}
+
+fn test_files() {
+  assert_eq(asked(["import", ""]), ":files csv tsv;")
+  assert_eq(asked(["import", "-t", ""]), ":folders;")
+}
+
+fn test_bash() {
+  assert_eq(bash("shop orders l"), "list ;:;")
+  assert_eq(bash("shop orders list --state=p"), "paid ;:;")
+  assert_eq(bash("shop orders list --state 'to"), "to ship;:;")
+  assert_eq(bash("shop orders list --state t"), "to\\ ship ;:;")
+  assert_eq(shop().test_args([complete.WORD, "bash"]).output, ":\n")
+  assert_eq(shop().test_args([complete.WORD, "bash", "shop orders list --state=p"]).output, "--state=paid \n:\n")
+}
+
+fn test_a_line_cut_into_words() {
+  assert_eq(complete.split("a  'b c' \"d \\\" \\x\" e\\ f ''\ng"), ["a", "b c", "d \" \\x", "e f", "", "g"])
+  assert_eq(complete.split("it\\'s é\\é \\"), ["it's", "éé", "\\"])
+  assert_eq(complete.split("'open"), ["open"])
+}
+
+fn test_scripts() -> ! {
+  let app = cli.app("my-shop").add(cli.command("go").run(fn(_v) {}))
+  assert(app.completion("bash").contains("complete -o nospace -F _my_shop my-shop"))
+  assert(app.test("completion zsh").output.starts_with("#compdef my-shop\n"))
+  assert(app.completion("fish").contains("complete -c my-shop -f"))
+  assert(cli.app("Shop2").completion("bash").contains("_Shop2()"))
+  let wrong = app.completion("cmd") catch e {
+    e.message
+  }
+  assert_eq(wrong, "there's no completion for \"cmd\": it's bash, zsh or fish")
+}
+
+// ================================================================ pages
+
+fn documented() -> cli.App {
+  var c = cli.command("orders list").about("Lists <b> | orders").more("First.\n\n.dot 'n \\ back\n  kept - as is").example("shop orders list").example("shop orders list -n 5  # five")
+  c = c.deprecate("orders all").option(cli.option("limit").short_name("n").int().help("How many").default("10"))
+  var o = cli.option("path")
+  o.details = "Long text."
+  c = c.option(o).run(fn(_v) {})
+  cli.app("shop").version("1.0").dated("2026-12-27").about("A shop").add(c).add(cli.command("orders secret").hide().run(fn(_v) {}))
+}
+
+fn test_man_pages() -> ! {
+  assert_eq(
+    documented().man("orders list"),
+    """
+    .TH "SHOP\\-ORDERS\\-LIST" "1" "2026-12-27" "shop 1.0"
+    .SH "NAME"
+    shop\\-orders\\-list \\- Lists <b> | orders
+    .SH "USAGE"
+    shop orders list [options]
+    .SH "DESCRIPTION"
+    deprecated: orders all
+    First.
+    .sp
+    \\&.dot 'n \\e back
+    .br
+    \\&  kept \\- as is
+    .br
+    .SH "OPTIONS"
+    .TP
+    \\fB\\-n, \\-\\-limit\\fR <number>
+    How many [default: 10]
+    .TP
+    \\fB\\-\\-path\\fR <path>
+    Long text.
+    .SH "OPTIONS FOR EVERY COMMAND"
+    .TP
+    \\fB\\-h, \\-\\-help\\fR
+    Shows this help
+    .SH "EXAMPLES"
+    .nf
+    .RS
+    shop orders list
+    .RE
+    .fi
+    .PP
+    five:
+    .PP
+    .nf
+    .RS
+    shop orders list \\-n 5
+    .RE
+    .fi
+    .SH "SEE ALSO"
+    \\fBshop\\-orders\\fR(1)
+
+    """,
+  )
+  let pages = documented().man_pages()
+  assert_eq(pages.keys(), ["shop.1", "shop-orders.1", "shop-orders-list.1", "shop-help.1", "shop-completion.1"])
+  assert((pages["shop.1"] ?? "").contains("\\fBshop\\-orders\\fR(1), \\fBshop\\-help\\fR(1)"))
+}
+
+fn test_markdown() {
+  let pages = documented().markdown_pages()
+  assert_eq(pages.len(), 5)
+  assert_eq(
+    pages["shop-orders-list.md"] ?? "",
+    """
+    ## shop orders list
+
+    Lists \\<b> \\| orders
+
+    **deprecated: orders all**
+
+    First.
+
+    .dot 'n \\ back
+      kept - as is
+
+    ```sh
+    shop orders list [options]
+    ```
+
+    | Options | |
+    |---|---|
+    | `-n, --limit <number>` | How many \\[default: 10] |
+    | `--path <path>` | Long text. |
+
+    | Options for every command | |
+    |---|---|
+    | `-h, --help` | Shows this help |
+
+    **Examples**
+
+    ```sh
+    shop orders list
+    # five
+    shop orders list -n 5
+    ```
+
+    """,
+  )
+  let whole = documented().markdown()
+  assert(whole.starts_with("# shop\n\nA shop\n") and whole.contains("\n## shop completion\n"))
+}
+
+// ================================================================ mistakes in the program
+
+fn act(_v: cli.Values) {}
+
+fn one(change: fn(cli.Opt) -> cli.Opt) -> cli.App {
+  cli.app("x").main(cli.command("x").option(change(cli.option("o"))).run(act))
+}
+
+fn wrong(change: fn(cli.Opt) -> cli.Opt) -> String {
+  checks.problems(one(change).ready()).join("; ")
+}
+
+fn test_a_good_program_has_no_problems() {
+  assert_eq(shop().problems(), [])
+  assert_eq(documented().problems(), [])
+}
+
+fn test_problems_of_names() {
+  let app = cli.app("x").add(cli.command("a").alias("b").run(act)).add(cli.command("b").run(act)).add(cli.command("c  d").run(act)).add(
+    cli.command("").run(act),
+  )
+  assert_eq(
+    app.problems(),
+    [
+      "two commands are called `b`", "a command is called \"c \": its name is words with one space between them",
+      "a command is called \"c  d\": its name is words with one space between them",
+      "a command is called \"\": its name is words with one space between them",
+    ],
+  )
+  assert_eq(
+    cli.app("x").main(cli.command("x").option(cli.option("a")).option(cli.option("b").alias("a")).run(act)).problems(),
+    ["x: two options are called `a`"],
+  )
+}
+
+fn test_problems_of_options() {
+  assert_eq(wrong(fn(o) => o.short_name("ab")), "x: o: the short name `ab` must be one letter")
+  assert_eq(wrong(fn(o) {
+    var p = o
+    p.long = "--o"
+    p.short = ""
+    p
+  }), "x: o: write the name `--o` without dashes in front, `=` or spaces")
+  assert_eq(wrong(fn(o) {
+    var p = o
+    p.count = true
+    p.take = -1
+    p.rest = true
+    p.min_items = 1
+    p.form = "size"
+    p.min = 1
+    p
+  }), "x: o: only an Int counts how often it's there; x: o: an option that takes -1 values needs a List; x: o: `take` is how many values follow it, or 0 for all of them; x: o: an argument that takes the rest needs a List; x: o: `min` and `max` are for numbers; x: o: `min_items` and `max_items` are for a List; x: o: a size needs an Int, for its bytes")
+  assert_eq(wrong(fn(o) {
+    var p = o
+    p.form = "url"
+    p.max = 3
+    p
+  }), "x: o: `min` and `max` are for numbers; x: o: the kind `url` isn't \"file\", \"folder\" or \"size\"")
+  assert_eq(wrong(fn(o) => o.int().one_of(["1", "two"]).default("3")), "x: o: the choice `two` isn't one of its values; x: o: the default `3` isn't one of its values")
+  assert_eq(wrong(fn(o) => o.one_of(["", "a"]).default("")), "")
+  assert_eq(wrong(fn(o) {
+    var p = o.int()
+    p.when_alone = "x"
+    p
+  }), "x: o: `x`, its value when it's alone, isn't one of its values")
+}
+
+fn test_problems_of_rules_and_arguments() {
+  var o = cli.option("o")
+  o.needs = ["p"]
+  o.excludes = ["*"]
+  o.required_if = ["q=1"]
+  var c = cli.command("x").option(o).argument(cli.argument("a")).argument(cli.argument("b").must().list()).argument(
+    cli.argument("c").list(),
+  ).complete("d", ids).run(act)
+  c.together = ["o r"]
+  assert_eq(
+    cli.app("x").main(c).problems(),
+    [
+      "x: the argument `b` must be there, so it goes before `a`, which may be missing",
+      "x: `b` and `c` both take many values: nothing tells which value is whose", "x: o names `p`, and there's no such option",
+      "x: o names `q`, and there's no such option", "x: \"o r\" names `r`, and there's no such option",
+      "x: complete names `d`, and there's no such option",
+    ],
+  )
+  var raw = cli.command("run").run(act)
+  raw.raw = true
+  assert_eq(
+    cli.app("x").add(raw).problems(),
+    ["run: a raw command needs a last argument that is a List[String], for everything after its name"],
+  )
+}
+
+// test-panic: cli: x: two options are called `o`
+fn test_a_test_stops_on_a_problem() {
+  print(cli.app("x").main(cli.command("x").option(cli.option("o")).option(cli.option("o")).run(act)).test("").code)
+}

@@ -1,0 +1,373 @@
+/*
+  help_test.bx: the pages of help, whole: their layout, widths, colors and
+  language, and the texts of the package.
+*/
+
+import cli.{Argument, Command, Option}
+import fs
+import term
+import words
+
+#[Command(
+  name: "orders list",
+  about: "Lists the orders of the shop, the newest first",
+  details: "Orders older than a year are in the archive, which this doesn't read.\n\n  open    not paid yet\n  paid    on their way",
+  examples: [
+    "shop orders list  # all of them", "shop orders list --city Laval", "shop orders list --city Laval --limit 5  # five orders of Laval",
+  ],
+  aliases: ["ls"],
+)]
+type ListOrders {
+  #[Argument(help: "Only these customers")]
+  customers: List[String]
+
+  #[Option(short: "c", help: "Only the orders of this city", env: "SHOP_CITY", aliases: ["town", "t"])]
+  city: String = "Montreal"
+
+  #[Option(help: "How many at most", details: "The shop never sends more than 100 at once.", min: 1, max: 100)]
+  limit: Int = 10
+
+  #[Option(help: "Which columns", heading: "Output", hide_default: true)]
+  columns: List[String] = ["id"]
+
+  #[Option(heading: "Output")]
+  a_very_long_name_for_an_option: String?
+
+  #[Option(hidden: true)]
+  trace: Bool
+}
+
+fn shop() -> cli.App {
+  cli.app("shop")
+    .version("1.2.0")
+    .about("Orders of a Montreal café")
+    .header("The shop's own program")
+    .footer("Questions: see the wall by the door")
+    .example("shop orders  # what there is")
+    .group("orders", "Works with orders")
+    .add(ListOrders.command())
+    .add(cli.command("orders drop").about("Removes one").deprecate("use cancel").run(fn(_v) {}))
+    .add(cli.command("sync").under("Machines").about("Copies everything").run(fn(_v) {}))
+    .add(cli.command("secret").hide().run(fn(_v) {}))
+    .env({"COLUMNS": "80"})
+}
+
+fn test_the_page_of_the_program() {
+  assert_eq(
+    shop().test("").output,
+    """
+    The shop's own program
+
+    Orders of a Montreal café
+
+    Usage: shop [options] <command>
+
+    Commands:
+      orders         Works with orders
+      help           Shows a command's help
+      completion     Writes the script that completes commands with the Tab key
+
+    Machines:
+      sync           Copies everything
+
+    Options:
+      -h, --help     Shows this help
+      -V, --version  Shows the version
+
+    Examples:
+      shop orders  # what there is
+
+    `shop <command> --help` tells more about one
+
+    Questions: see the wall by the door
+
+    """,
+  )
+}
+
+fn test_the_whole_page_of_a_command() {
+  assert_eq(
+    shop().test("orders list --help").output,
+    """
+    Lists the orders of the shop, the newest first
+
+    Orders older than a year are in the archive, which this doesn't read.
+
+      open    not paid yet
+      paid    on their way
+
+    Usage: shop orders list [options] [<customers>...]
+
+    Arguments:
+      <customers>...           Only these customers
+
+    Options:
+      -c, --city <city>        Only the orders of this city [default: Montreal]
+                               [variable: SHOP_CITY] [also: --town, -t]
+          --limit <number>     How many at most [default: 10]
+                               The shop never sends more than 100 at once.
+
+    Output:
+          --columns <columns>  Which columns [can be repeated]
+          --a-very-long-name-for-an-option <option>
+
+    Options for every command:
+      -h, --help               Shows this help
+
+    Examples:
+      shop orders list                         # all of them
+      shop orders list --city Laval
+      shop orders list --city Laval --limit 5  # five orders of Laval
+
+    """,
+  )
+}
+
+fn test_the_short_page_leaves_the_long_texts_out() {
+  let h = shop().test("orders list -h").output
+  assert(not h.contains("archive") and not h.contains("never sends"))
+  assert(h.ends_with("`shop orders list --help` tells more\n"), h)
+}
+
+fn test_a_narrow_screen() {
+  let h = shop().width(34).test("orders list -h").output
+  for line in h.split("\n") {
+    // Only a name or an example that can't be cut is wider.
+    assert(term.columns(line) <= 34 or line.starts_with("      --a-very") or line.starts_with("  shop "), line)
+  }
+  assert(h.contains("  # five orders of Laval\n  shop orders list --city Laval --limit 5\n"), h)
+  assert(h.contains("  -c, --city <city>\n      Only the orders of this"), h)
+}
+
+fn test_the_help_command() {
+  assert_eq(shop().test("help orders list").output, shop().test("orders list --help").output)
+  assert_eq(shop().test("help orders ls").output, shop().test("orders list --help").output)
+  let r = shop().test("help orders nothing")
+  assert_eq(r.code, 66)
+  assert_eq(r.errors, "error: there's no command \"nothing\"\n")
+}
+
+fn test_deprecated_commands_say_so() {
+  assert(shop().test("orders").output.contains("drop        Removes one [deprecated: use cancel]"), shop().test("orders").output)
+  assert(shop().test("orders drop -h").output.starts_with("Removes one\n\ndeprecated: use cancel\n"))
+}
+
+fn test_every_command_in_one_list() {
+  let h = shop().show_all().test("").output
+  assert(h.contains("  orders list, ls  Lists the orders"), h)
+  assert(h.contains("  orders drop      "), h)
+  assert(shop().show_all().test("orders").output.contains("  list, ls    "))
+}
+
+fn test_sorted_commands() {
+  let h = cli.app("x").sorted().add(cli.command("b").run(fn(_v) {})).add(cli.command("a").run(fn(_v) {})).test("").output
+  assert((h.find("  a") ?? 0) < (h.find("  b") ?? 0))
+}
+
+fn test_the_version() {
+  assert_eq(shop().test("--version").output, "shop 1.2.0\n")
+  assert_eq(shop().test("-V").output, "shop 1.2.0\n")
+  assert_eq(cli.app("x").test("--version").code, 2)
+}
+
+fn test_settings_of_the_commands_every_program_has() {
+  let h = shop().without_help_command().completion_command("tab").test("").output
+  assert(not h.contains("  help") and h.contains("  tab"))
+  assert(not shop().completion_command("").test("").output.contains("completion"))
+  // The program's own `help` stays.
+  let own = cli.app("x").add(cli.command("help").run(fn(_v) => cli.line("mine")))
+  assert_eq(own.test("help").output, "mine\n")
+}
+
+fn test_the_main_command_keeps_what_the_program_said() {
+  let h = cli.app("x").more("Long text.").example("x --fast").options([cli.option("fast").bool()]).main(
+    cli.command("x").about("Does it").run(fn(_v) {}),
+  ).test("--help").output
+  assert(h.starts_with("Does it\n\nLong text.\n"), h)
+  assert(h.contains("--fast") and h.contains("Examples:\n  x --fast"), h)
+}
+
+fn test_help_as_text() -> ! {
+  assert_eq(shop().help_of("orders list"), shop().test("orders list --help").output.slice(0, shop().help_of("orders list").len()))
+  assert(shop().max_width(40).help_of("").contains("Writes the script"))
+}
+
+fn test_options_in_words() {
+  var point = cli.option("point").list().int().must()
+  point.take = 2
+  point.value = "x y"
+  var pair = cli.option("pair").list().help("Two of them")
+  pair.take = 2
+  var all = cli.option("all").list()
+  all.take = 0
+  var color = cli.option("color").one_of(["auto", "always"])
+  color.when_alone = "always"
+  var set = cli.option("set").list()
+  set.pairs = true
+  var path = cli.option("path")
+  path.form = "folder"
+  var c = cli.command("x").more("Long.").more("Longer.")
+  for o in [
+    point, pair, all, color, set, path, cli.option("n").counted(), cli.option("day").time().default("2026-12-17T00:00:00Z"),
+    cli.option("wait").duration(), cli.option("off").bool().default("false"),
+  ] {
+    c = c.option(o)
+  }
+  let h = cli.app("x").main(c.run(fn(_v) {})).test("--help").output
+  for text in [
+    "Usage: x --point <x y> [options]", "--point <x> <y>       [required]", "--pair <pair> <pair>", "--all <all>...", "--color[=<color>]",
+    "--set <name=value>", "--path <folder>", "-n...", "--day <date>", "[default: 2026-12-17]", "--wait <time>", "Longer.",
+  ] {
+    assert(h.contains(text), "{text} isn't in {h}")
+  }
+  assert(not h.contains("default: false"))
+}
+
+fn test_your_own_usage_line() {
+  var c = cli.command("x").run(fn(_v) {})
+  c.usage = "[--fast] <from> <to>"
+  assert(cli.app("x").main(c).test("-h").output.starts_with("Usage: x [--fast] <from> <to>\n"))
+}
+
+// ================================================================ colors
+
+fn test_colors() {
+  let esc = String.from_bytes([27]) ?? ""
+  let h = shop().colors("always").test("orders list -h").output
+  assert(h.contains("{esc}[33mUsage:{esc}[0m shop orders list"), h)
+  assert(h.contains("{esc}[32m-c, --city{esc}[0m{esc}[36m <city>{esc}[0m"), h)
+  assert(h.contains("this city {esc}[2m[default: Montreal]{esc}[0m\n"), h)
+  assert(h.contains("{esc}[2m[variable: SHOP_CITY] [also: --town, -t]{esc}[0m"), h)
+  let e = shop().colors("always").test("nothing").errors
+  assert(e.starts_with("{esc}[1;31merror:{esc}[0m there's no command"), e)
+}
+
+fn test_when_there_are_colors() {
+  let quiet: Map[String, String] = {"NO_COLOR": "", "TERM": "xterm", "FORCE_COLOR": "", "CLICOLOR_FORCE": ""}
+  assert_eq(term.wants_color("auto", quiet, term.OUT), false)
+  assert_eq(term.wants_color("always", {"NO_COLOR": "1"}, term.OUT), true)
+  assert_eq(term.wants_color("never", {"FORCE_COLOR": "1"}, term.OUT), false)
+  var vars = quiet
+  vars["FORCE_COLOR"] = "1"
+  assert_eq(term.wants_color("auto", vars, term.ERR), true)
+  vars["TERM"] = "dumb"
+  assert_eq(term.wants_color("auto", vars, term.OUT), false)
+  vars["TERM"] = "xterm"
+  vars["NO_COLOR"] = "1"
+  assert_eq(term.wants_color("auto", vars, term.OUT), false)
+  let id = term.start_capture()
+  assert_eq(term.wants_color("auto", quiet, term.OUT), false)
+  term.end_capture()
+  assert_eq(term.captured(id, term.OUT), "")
+}
+
+// ================================================================ widths
+
+fn test_widths() {
+  assert_eq(term.width(33, 100, {}), 33)
+  assert_eq(term.width(0, 100, {"COLUMNS": "60"}), 60)
+  assert_eq(term.width(0, 100, {"COLUMNS": "200"}), 100)
+  assert_eq(term.width(0, 0, {"COLUMNS": "200"}), 200)
+  assert_eq(term.width(0, 100, {"COLUMNS": "wide"}), 80)
+}
+
+fn test_columns_of_a_text() {
+  assert_eq(term.columns("café"), 4)
+  assert_eq(term.columns("東京"), 4)
+  assert_eq(term.columns("🚚 ok"), 5)
+  let accent = String.from_bytes([101, 0xCC, 0x81]) ?? ""
+  assert_eq(term.columns(accent), 1)
+  assert_eq(term.columns("ß→"), 2)
+  assert_eq(term.pad("東", 4), "東  ")
+}
+
+fn test_a_part_of_a_text() {
+  assert_eq(term.cut("abcdef", 2, 3), "cde")
+  assert_eq(term.cut("é東京x", 1, 3), "東京")
+  assert_eq(term.cut("abc", 5, 3), "")
+}
+
+fn test_cutting_into_lines() {
+  assert_eq(term.wrap("one two three", 7), ["one two", "three"])
+  assert_eq(term.wrap("one\n\n  kept as it is, whole", 7), ["one", "", "  kept as it is, whole"])
+  assert_eq(term.wrap("a averylongword b", 5), ["a", "averylongword", "b"])
+}
+
+// `os.args()` gives an argument as it came, also when it isn't text, and
+// `fs.read` a file: each line of this one is broken in its own way.
+fn test_bytes_that_are_not_text() -> ! {
+  let lines = fs.read("testdata/not_text.txt").trim().split("\n")
+  assert_eq(lines.len(), 8)
+  for text in lines {
+    assert(term.columns(text) >= 1)
+    assert(term.clean(text).contains("\\x"), term.clean(text))
+    for args in [[text], ["--" + text], ["-" + text], ["orders", "list", "--limit", text], ["orders", "list", "--limit=" + text]] {
+      assert_eq(shop().test_args(args).code, 2)
+    }
+    assert_eq(shop().test_args(["__complete", "bash", text]).code, 0)
+    assert_eq(shop().test_args(["__complete", "zsh", "-" + text]).code, 0)
+  }
+  assert_eq(term.clean(lines[1]), "\\xe9t")
+
+  // A megabyte of them, and a letter with a hundred thousand accents.
+  let accents = "e" + (String.from_bytes([0xCC, 0x81]) ?? "").repeat(100_000)
+  for text in [lines[0].repeat(200_000), accents] {
+    let r = shop().test_args(["orders", "list", "--limit", text])
+    assert(r.errors.len() < 5000, "{r.errors.len()}")
+  }
+}
+
+fn test_text_from_outside() {
+  assert_eq(term.clean("Montréal"), "Montréal")
+  assert_eq(term.clean("a\nb\t\r\0"), "a\\nb\\t\\r\\x00")
+  let turned = String.from_bytes([97, 0xE2, 0x80, 0xAE, 98, 0xC2, 0x9B]) ?? ""
+  assert_eq(term.clean(turned), "a\\u202eb\\x9b")
+  let mark = String.from_bytes([0xE2, 0x80, 0x8F, 0xE2, 0x81, 0xA6]) ?? ""
+  assert_eq(term.clean(mark), "\\u200f\\u2066")
+}
+
+// ================================================================ other languages
+
+fn test_help_in_french() {
+  let app = shop().words(cli.french())
+  let h = app.test("orders list -h").output
+  assert(h.contains("Utilisation : shop orders list [options]") and h.contains("Options de toutes les commandes :\n"), h)
+  assert(h.contains("[par défaut : Montreal]"), h)
+  let e = app.test("orders list --limit x").errors
+  assert(e.starts_with("erreur : --limit prend un nombre entier de 1 à 100, pas \"x\"\n"), e)
+}
+
+fn test_your_own_words() {
+  let h = shop().words({"Commands": "What it does"}).test("").output
+  assert(h.contains("What it does:\n  orders"))
+}
+
+fn test_values_in_a_text() {
+  assert_eq(words.say({}, ":a and :bee, :c.", {"a": "1", "bee": ":a"}), "1 and :a, :c.")
+}
+
+// Every text the package says is in the French list, so nothing is forgotten.
+fn test_french_has_every_text() -> ! {
+  for file in ["parse.bx", "help.bx", "values.bx", "run.bx", "docs.bx"] {
+    let code = fs.read(file)
+    for start in ["texts, \"", "words, \"", "app, \""] {
+      let parts = code.split(start)
+      for part in parts.slice(1, parts.len()) {
+        let key = part.slice(0, part.find("\"") ?? 0)
+        assert(words.FRENCH.has(key), "{file}: \"{key}\" isn't in words.FRENCH")
+      }
+    }
+  }
+}
+
+fn test_every_french_text_has_the_same_values() {
+  for key in words.FRENCH.keys() {
+    let text = words.FRENCH[key] ?? ""
+    for part in key.replace(": ", " ").split(" ") {
+      if part.starts_with(":") and part.len() > 1 {
+        let name = part.replace("?", "").replace(",", "").replace(")", "")
+        assert(text.contains(name), "{key} has {name}, and its French doesn't")
+      }
+    }
+  }
+}

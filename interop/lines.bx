@@ -1,0 +1,15 @@
+/*
+  interop/lines.bx: reads a file of command lines, one JSON list a line, and
+  prints what this package makes of each, as interop/go and interop/rust do
+  with pflag and clap. interop/compare.py runs the three.
+*/
+
+import fs
+import interop.box
+import os
+
+fn main() -> ! {
+  for line in fs.read(os.args()[0]).trim().split("\n") {
+    print(box.answer(line))
+  }
+}

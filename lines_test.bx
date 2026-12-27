@@ -1,0 +1,18 @@
+/*
+  lines_test.bx: 2,000 random command lines and what this package made of
+  them, kept from a run of interop/compare.py that compared each with Go's
+  pflag and Rust's clap.
+*/
+
+import fs
+import interop.box
+
+fn test_lines_compared_with_pflag_and_clap() -> ! {
+  var n = 0
+  for line in fs.read("testdata/lines.txt").trim().split("\n") {
+    let parts = line.split("\t")
+    assert_eq(box.answer(parts[0]), parts[1])
+    n += 1
+  }
+  assert_eq(n, 2000)
+}
