@@ -5,6 +5,8 @@
 
 import cli.{Argument, Command, Option}
 import fs
+import io
+import net
 import term
 import words
 
@@ -293,10 +295,10 @@ fn test_cutting_into_lines() {
   assert_eq(term.wrap("a averylongword b", 5), ["a", "averylongword", "b"])
 }
 
-// `os.args()` gives an argument as it came, also when it isn't text, and
-// `fs.read` a file: each line of this one is broken in its own way.
+// What a server sent may not be text, and a program passes it on or shows it:
+// each line of this file is broken in its own way.
 fn test_bytes_that_are_not_text() -> ! {
-  let lines = fs.read("testdata/not_text.txt").trim().split("\n")
+  let lines = as_it_came(fs.read_bytes("testdata/not_text.txt")).trim().split("\n")
   assert_eq(lines.len(), 8)
   for text in lines {
     assert(term.columns(text) >= 1)
@@ -315,6 +317,37 @@ fn test_bytes_that_are_not_text() -> ! {
     let r = shop().test_args(["orders", "list", "--limit", text])
     assert(r.errors.len() < 5000, "{r.errors.len()}")
   }
+}
+
+// Text a server sent that isn't UTF-8: `read` gives a connection's bytes as
+// they came, like the body of a web request. A file or a line can't.
+private fn as_it_came(data: Bytes) -> String! {
+  let door = net.listen_on("127.0.0.1", 0)
+  let there = net.connect("127.0.0.1", door.port)
+  assert(there.write_bytes(data), "sent")
+  there.close()
+  let here = match door.accept() {
+    some(conn) -> conn
+    none -> return Unavailable("nobody came")
+  }
+  var text = ""
+  while true {
+    match here.read() {
+      some(piece) -> text += piece
+      none -> break
+    }
+  }
+  here.close()
+  door.close_listener()
+  text
+}
+
+fn test_an_input_that_is_not_text() -> ! {
+  io.pretend(as_it_came(fs.read_bytes("testdata/not_text.txt")))
+  var text = cli.argument("text")
+  text.from_input = true
+  let r = cli.app("note").main(cli.command("note").argument(text).run(fn(v) => cli.line("never"))).test("-")
+  assert(r.errors.starts_with("error: the input for <text> isn't text\n"), r.errors)
 }
 
 fn test_text_from_outside() {
