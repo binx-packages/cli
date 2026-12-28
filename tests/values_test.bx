@@ -4,7 +4,7 @@
 */
 
 import cli.{Opt}
-import values
+import reading.values
 
 fn of(kind: String) -> Opt {
   Opt(name: "x", long: "x", kind: kind)

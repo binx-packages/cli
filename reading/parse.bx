@@ -1,19 +1,19 @@
 /*
-  parse.bx: reads a command line, one word at a time, into the command to run
+  reading/parse.bx: reads a command line, one word at a time, into the command to run
   and the values of its options and arguments, or into the first thing that's
   wrong with it and where.
 
     var r = parse.reader(app)
     r.read(["orders", "list", "--city", "Laval"])
 
-  The shell completion (complete.bx) reads with it too, up to the word that's
+  The shell completion (running/complete.bx) reads with it too, up to the word that's
   being typed.
 */
 
 import cli.{Cmd, Found, Opt, Values}
-import term
-import values
-import words.{say}
+import showing.term
+import reading.values
+import languages.words.{say}
 
 // The names of the two options every program has.
 let HELP = "cli.help"

@@ -7,8 +7,8 @@ import cli.{Argument, Command, Option}
 import fs
 import io
 import net
-import term
-import words
+import showing.term
+import languages.{fr, words}
 
 #[Command(
   name: "orders list",
@@ -381,21 +381,21 @@ fn test_values_in_a_text() {
 
 // Every text the package says is in the French list, so nothing is forgotten.
 fn test_french_has_every_text() -> ! {
-  for file in ["parse.bx", "help.bx", "values.bx", "run.bx", "docs.bx"] {
+  for file in ["reading/parse.bx", "showing/help.bx", "reading/values.bx", "running/run.bx", "showing/docs.bx"] {
     let code = fs.read(file)
     for start in ["texts, \"", "words, \"", "app, \""] {
       let parts = code.split(start)
       for part in parts.slice(1, parts.len()) {
         let key = part.slice(0, part.find("\"") ?? 0)
-        assert(words.FRENCH.has(key), "{file}: \"{key}\" isn't in words.FRENCH")
+        assert(fr.TEXTS.has(key), "{file}: \"{key}\" isn't in fr.TEXTS")
       }
     }
   }
 }
 
 fn test_every_french_text_has_the_same_values() {
-  for key in words.FRENCH.keys() {
-    let text = words.FRENCH[key] ?? ""
+  for key in fr.TEXTS.keys() {
+    let text = fr.TEXTS[key] ?? ""
     for part in key.replace(": ", " ").split(" ") {
       if part.starts_with(":") and part.len() > 1 {
         let name = part.replace("?", "").replace(",", "").replace(")", "")

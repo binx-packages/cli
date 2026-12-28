@@ -5,7 +5,7 @@
 
 import cli.{Argument, Command, Option}
 import io
-import term
+import showing.term
 
 #[Command(name: "orders move", about: "Moves an order")]
 type MoveOrder {

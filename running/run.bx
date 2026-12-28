@@ -1,16 +1,16 @@
 /*
-  run.bx: runs a command line: the commands every program has, the hooks, the
+  running/run.bx: runs a command line: the commands every program has, the hooks, the
   command, and what a failure says and which exit code it gives.
 */
 
 import cli.{App, Call, Cmd, Opt, Values}
-import complete
-import fields
-import help
-import parse
+import running.complete
+import reading.fields
+import showing.help
+import reading.parse
 import process
-import term
-import words.{say}
+import showing.term
+import languages.words.{say}
 
 // ================================================================ the commands every program has
 

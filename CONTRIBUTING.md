@@ -17,7 +17,7 @@ Some changes need one more check, with programs that `./test.sh` doesn't use:
 - Colors, widths and questions: `python3 interop/terminal.py`.
 - Speed: `python3 bench/run.py`, before and after.
 
-Every text the package says is a key of `words.FRENCH` too; a test finds the ones that are missing.
+Every text the package says is a key of `TEXTS` in `languages/fr.bx` too; a test finds the ones that are missing.
 
 For anything bigger than a fix, open an issue first. One pull request per change.
 

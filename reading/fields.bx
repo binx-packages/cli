@@ -1,5 +1,5 @@
 /*
-  fields.bx: from the fields of a type with `#[Command]` or `#[Options]` to
+  reading/fields.bx: from the fields of a type with `#[Command]` or `#[Options]` to
   options: what a field's type and default say about it. The functions that the
   attributes add (cli.bx) call these.
 */

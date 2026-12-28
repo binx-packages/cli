@@ -1,0 +1,29 @@
+/*
+  languages/words.bx: putting values into the texts the package says by itself.
+  They are in English in the code; each other language is a file beside this
+  one, named by its code (fr.bx), with every text. A program can change any of
+  them, or give a whole language: App.words().
+*/
+
+/*
+  The text for `key`, with `:name` replaced by its value, as Laravel's
+  `__('...', [...])` does. The values are never read again, so a `:name`
+  somebody typed stays as it is.
+*/
+fn say(words: Map[String, String], key: String, values: Map[String, String]) -> String {
+  let text = words[key] ?? key
+  let parts = text.split(":")
+  var out = [parts[0]]
+  for i in 1..parts.len() {
+    let part = parts[i]
+    var end = 0
+    while end < part.len() and part.byte(end) >= 97 and part.byte(end) <= 122 {
+      end += 1
+    }
+    match values[part.slice(0, end)] {
+      some(v) -> out.push(v + part.slice(end, part.len()))
+      none -> out.push(":" + part)
+    }
+  }
+  out.join("")
+}

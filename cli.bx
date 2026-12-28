@@ -32,26 +32,28 @@
     5. inside a command        cli.line, cli.info, cli.exit, cli.refuse...
     6. what they're made of    Style, Opt, Cmd, Values, Call
 
-  The other files: fields.bx (from a type's fields to options), parse.bx
-  (reads a command line), values.bx (from text to values), run.bx (runs it),
-  help.bx (help and messages), complete.bx (the shell), docs.bx (man pages,
-  Markdown), checks.bx (mistakes in the program itself), term.bx (colors,
-  widths), words.bx (every text, and French).
+  The other files, by folder:
+    - reading: parse (a command line), values (from text to values), fields
+      (from a type's fields to options), checks (mistakes in the program)
+    - running: run (the command, the hooks, the exit code), complete (the shell)
+    - showing: help (and messages), docs (man pages, Markdown), term (colors,
+      widths)
+    - languages: every text, a file per language
 */
 
-import checks
-import complete
-import docs
-import fields
-import help
+import reading.checks
+import running.complete
+import showing.docs
+import reading.fields
+import showing.help
 import io
 import json
 import os
-import parse
+import reading.parse
 import process
-import run
-import term
-import words
+import running.run
+import showing.term
+import languages.{fr, words}
 
 // ================================================================ 1. the attributes
 
@@ -986,7 +988,7 @@ fn app(name: String) -> App {
 
 // Every text in French, for `App.words`.
 fn french() -> Map[String, String] {
-  words.FRENCH
+  fr.TEXTS
 }
 
 // ================================================================ 5. inside a command
@@ -1614,7 +1616,7 @@ private fn json_value(o: Opt, f: Found) -> String? {
   json_item(o.kind, f.texts.last() ?? "")
 }
 
-// The texts are in their final form here (values.bx): a number reads as one.
+// The texts are in their final form here (reading/values.bx): a number reads as one.
 private fn json_item(kind: String, text: String) -> String {
   match kind {
     "String" -> json.encode(text)

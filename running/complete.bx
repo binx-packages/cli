@@ -1,5 +1,5 @@
 /*
-  complete.bx: the Tab key. The shell's script is short: it asks the program
+  running/complete.bx: the Tab key. The shell's script is short: it asks the program
   itself, `shop __complete zsh orders li`, which answers with one line for
   each word that fits (and what it does, after a tab) and a last line that
   starts with `:`
@@ -12,8 +12,8 @@
 */
 
 import cli.{Opt}
-import parse
-import term
+import reading.parse
+import showing.term
 
 // The first word of a question from the shell.
 let WORD = "__complete"

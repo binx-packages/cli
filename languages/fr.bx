@@ -1,33 +1,10 @@
 /*
-  words.bx: every text the package says by itself, in English, and in French.
-  A program can change any of them, or give a whole language: App.words().
+  languages/fr.bx: every text of the package, in French. The keys are the
+  English texts. A new language is a file like this one, and a function beside
+  french() in cli.bx.
 */
 
-/*
-  The text for `key`, with `:name` replaced by its value, as Laravel's
-  `__('...', [...])` does. The values are never read again, so a `:name`
-  somebody typed stays as it is.
-*/
-fn say(words: Map[String, String], key: String, values: Map[String, String]) -> String {
-  let text = words[key] ?? key
-  let parts = text.split(":")
-  var out = [parts[0]]
-  for i in 1..parts.len() {
-    let part = parts[i]
-    var end = 0
-    while end < part.len() and part.byte(end) >= 97 and part.byte(end) <= 122 {
-      end += 1
-    }
-    match values[part.slice(0, end)] {
-      some(v) -> out.push(v + part.slice(end, part.len()))
-      none -> out.push(":" + part)
-    }
-  }
-  out.join("")
-}
-
-// Every text, in French. The keys are the English ones.
-let FRENCH: Map[String, String] = {
+let TEXTS: Map[String, String] = {
   "Usage": "Utilisation",
   "Commands": "Commandes",
   "Arguments": "Arguments",

@@ -4,9 +4,9 @@
   itself. The scripts run in the real shells in interop/shells.py.
 */
 
-import checks
+import reading.checks
 import cli
-import complete
+import running.complete
 
 fn ids(typed: String) -> List[String] {
   typed == "x" ? [] : ["17\tMontreal", "18\tLaval", "20"]

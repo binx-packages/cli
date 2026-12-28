@@ -1,5 +1,5 @@
 /*
-  term.bx: writing. Where a line goes (the terminal, or a test that collects
+  showing/term.bx: writing. Where a line goes (the terminal, or a test that collects
   it), whether it has colors, how wide a text is on the screen, and cutting
   it into lines.
 */

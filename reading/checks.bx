@@ -1,12 +1,12 @@
 /*
-  checks.bx: mistakes in the program itself, found by its first test instead
+  reading/checks.bx: mistakes in the program itself, found by its first test instead
   of by somebody who uses it.
 */
 
 import cli.{Cmd, Opt}
-import parse
-import term
-import values
+import reading.parse
+import showing.term
+import reading.values
 
 // Every mistake, one line each.
 fn problems(app: cli.App) -> List[String] {

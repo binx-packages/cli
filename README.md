@@ -483,7 +483,7 @@ The shell asks the program itself, so the answers are always those of the versio
 
 ## Other languages
 
-`cli.app("shop").words(cli.french())` puts every text of the package in French. `words({"Commands": "What it does"})` changes one. The keys are the English texts, in [words.bx](words.bx).
+`cli.app("shop").words(cli.french())` puts every text of the package in French. `words({"Commands": "What it does"})` changes one. The keys are the English texts, in [languages/words.bx](languages/words.bx).
 
 ## Compared with Go and Rust
 

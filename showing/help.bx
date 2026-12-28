@@ -1,13 +1,13 @@
 /*
-  help.bx: what people read: the help of a command, and the message when a
+  showing/help.bx: what people read: the help of a command, and the message when a
   command line is wrong, with an arrow under the word it's about.
 */
 
 import cli.{Cmd, Opt}
-import parse
-import term
-import values
-import words.{say}
+import reading.parse
+import showing.term
+import reading.values
+import languages.words.{say}
 
 // ================================================================ what a command has
 

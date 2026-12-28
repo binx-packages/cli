@@ -1,12 +1,12 @@
 /*
-  values.bx: from the text somebody typed to a value: is it a number, a date,
+  reading/values.bx: from the text somebody typed to a value: is it a number, a date,
   one of the choices, in the range? Gives the text in its final form (a size
   in bytes, a length of time in nanoseconds), ready for the type's field.
 */
 
 import time
 import cli.{Opt}
-import words.{say}
+import languages.words.{say}
 
 // ================================================================ one value
 

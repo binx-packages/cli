@@ -1,12 +1,12 @@
 /*
-  docs.bx: the program's help as pages for `man` (roff) and in Markdown, made
+  showing/docs.bx: the program's help as pages for `man` (roff) and in Markdown, made
   from the same lists as --help.
 */
 
 import cli.{Cmd}
-import help
-import run
-import words.{say}
+import showing.help
+import running.run
+import languages.words.{say}
 
 // "shop-orders-list", the name of a command's page.
 fn page_name(app: cli.App, path: List[Cmd]) -> String {
