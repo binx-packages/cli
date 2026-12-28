@@ -194,7 +194,7 @@ $ ship 17 18 -vv --labels floor=2 --no-express --wait 1h30m --max-weight 2KiB
 | `required` | must be there, though the field has a default |
 | `ask` | the question when it's missing |
 | `from_input` | `-` is what comes on the input: `git log \| shop note -` |
-| `kind` | `"file"` or `"folder"` (for completion, with `extensions: ["csv"]`), or `"size"`: an `Int` of bytes written `10MB` or `2KiB` |
+| `kind` | `"file"` or `"folder"` (for completion, with `extensions: ["csv"]`), or `"size"`: an `Int` of bytes written `10MB` or `2KiB`. Your editor lists them, and any other word doesn't compile |
 | `secret` | never shown: not in errors, nor its default in help |
 | `hide_default`, `hidden` | leaves the default, or all of it, out of help |
 

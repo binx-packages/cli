@@ -40,7 +40,7 @@ private fn read_kind(o: Opt, text: String) -> String? {
   }
   match o.kind {
     "Int" -> {
-      let n = if o.form == "size" { size(text) } else { text.to_int() }
+      let n = if o.form == cli.Size { size(text) } else { text.to_int() }
       match n {
         some(v) -> in_range(o, v.to_decimal()) ? "{v}" : none
         none -> none
@@ -231,7 +231,7 @@ fn what(o: Opt, words: Map[String, String]) -> String {
     return either(o.choices, words)
   }
   let kind = match o.kind {
-    "Int" -> o.form == "size" ? "a size, like :example" : "a whole number"
+    "Int" -> o.form == cli.Size ? "a size, like :example" : "a whole number"
     "Float" -> "a number"
     "Decimal" -> "a number"
     "Bool" -> "true or false"
@@ -283,7 +283,7 @@ fn example(o: Opt) -> String {
     return shown(o, own)
   }
   match o.kind {
-    "Int" -> o.form == "size" ? "10MB" : bound(o, "10")
+    "Int" -> o.form == cli.Size ? "10MB" : bound(o, "10")
     "Float" -> bound(o, "1.5")
     "Decimal" -> bound(o, "19.90")
     "Bool" -> "true"

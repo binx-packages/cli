@@ -285,10 +285,9 @@ fn test_problems_of_options() {
   }), "x: o: only an Int counts how often it's there; x: o: an option that takes -1 values needs a List; x: o: `take` is how many values follow it, or 0 for all of them; x: o: an argument that takes the rest needs a List; x: o: `min` and `max` are for numbers; x: o: `min_items` and `max_items` are for a List; x: o: a size needs an Int, for its bytes")
   assert_eq(wrong(fn(o) {
     var p = o
-    p.form = "url"
     p.max = 3
     p
-  }), "x: o: `min` and `max` are for numbers; x: o: the kind `url` isn't \"file\", \"folder\" or \"size\"")
+  }), "x: o: `min` and `max` are for numbers")
   assert_eq(wrong(fn(o) => o.int().one_of(["1", "two"]).default("3")), "x: o: the choice `two` isn't one of its values; x: o: the default `3` isn't one of its values")
   assert_eq(wrong(fn(o) => o.one_of(["", "a"]).default("")), "")
   assert_eq(wrong(fn(o) {

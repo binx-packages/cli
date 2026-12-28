@@ -161,16 +161,13 @@ private fn of_option(o: Opt) -> List[String] {
   if (o.min_items > 0 or o.max_items > 0) and not o.many {
     out.push("`min_items` and `max_items` are for a List")
   }
-  if not ["", "file", "folder", "size"].contains(o.form) {
-    out.push("the kind `{o.form}` isn't \"file\", \"folder\" or \"size\"")
-  }
   if o.from_input and (o.kind != "String" or o.pairs or o.choices.len() > 0) {
     out.push("`from_input` is for a String that can be anything")
   }
   if o.ask != "" and (o.count or o.kind == "Bool" or o.pairs or o.take != 1) {
     out.push("`ask` is for an option that takes one value")
   }
-  if o.form == "size" and o.kind != "Int" {
+  if o.form == cli.Size and o.kind != "Int" {
     out.push("a size needs an Int, for its bytes")
   }
   for choice in o.choices {

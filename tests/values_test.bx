@@ -147,7 +147,7 @@ fn test_strange_text() {
   ]
   for kind in ["String", "Int", "Float", "Decimal", "Bool", "Time", "Duration"] {
     var o = of(kind)
-    for form in ["", "size"] {
+    for form in [cli.Plain, cli.Size] {
       o.form = form
       for pairs in [false, true] {
         o.pairs = pairs

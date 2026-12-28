@@ -124,8 +124,8 @@ type Option {
   required_if: List[String] = []
   required_unless: List[String] = []
 
-  // "file", "folder" or "size".
-  kind: String = ""
+  // What it is, beyond its type: `kind: "file"`.
+  kind: Kind = "plain"
   extensions: List[String] = []
   secret: Bool = false
   hide_default: Bool = false
@@ -155,7 +155,7 @@ type Argument {
   // `-` is what comes on the input: `echo hello | shop note -`.
   from_input: Bool = false
 
-  kind: String = ""
+  kind: Kind = "plain"
   extensions: List[String] = []
   secret: Bool = false
   hide_default: Bool = false
@@ -458,6 +458,16 @@ enum When {
   Auto = "auto"
   Always = "always"
   Never = "never"
+}
+
+// What a value is, beyond its type: for the Tab key, the help and how it's read.
+enum Kind {
+  Plain = "plain"
+  // The name of a file or a folder: Tab completes them.
+  File = "file"
+  Folder = "folder"
+  // An Int of bytes, written `10MB` or `2KiB`.
+  Size = "size"
 }
 
 // The shells whose Tab key completes a program.
@@ -1121,8 +1131,7 @@ type Opt {
 
   // String, Int, Float, Decimal, Bool, Time or Duration.
   kind: String = "String"
-  // "file", "folder" or "size", for a String or an Int.
-  form: String = ""
+  form: Kind = Plain
   extensions: List[String] = []
   many: Bool = false
   pairs: Bool = false
@@ -1298,8 +1307,8 @@ type Opt {
     if self.pairs {
       return "name=value"
     }
-    if self.form != "" {
-      return self.form
+    if self.form != Plain {
+      return self.form.text()
     }
     match self.kind {
       "Int" -> "number"

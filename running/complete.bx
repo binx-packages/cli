@@ -274,9 +274,9 @@ private fn values_of(r: parse.Reader, o: Opt, before: String, typed: String) -> 
       out.words.push(described(start + c, ""))
     }
   }
-  if o.form == "file" {
+  if o.form == cli.File {
     out.ending = ":files {o.extensions.join(" ")}".trim()
-  } else if o.form == "folder" {
+  } else if o.form == cli.Folder {
     out.ending = ":folders"
   }
   out
