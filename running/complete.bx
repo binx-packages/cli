@@ -11,7 +11,7 @@
   So the script never has to be written again when the program changes.
 */
 
-import cli.{Opt}
+import cli.{Opt, Shell}
 import reading.parse
 import showing.term
 
@@ -290,13 +290,12 @@ private fn described(word: String, about: String) -> String {
 
 // ================================================================ the scripts
 
-// The script for "bash", "zsh" or "fish".
-fn script(name: String, shell: String) -> String! {
+// The script for a shell.
+fn script(name: String, shell: Shell) -> String {
   let text = match shell {
-    "bash" -> BASH
-    "zsh" -> ZSH
-    "fish" -> FISH
-    _ -> return Invalid("there's no completion for \"{shell}\": it's bash, zsh or fish")
+    Bash -> BASH
+    Zsh -> ZSH
+    Fish -> FISH
   }
   text.replace("@FUNCTION@", "_{function_name(name)}").replace("@NAME@", name).replace("@WORD@", WORD)
 }

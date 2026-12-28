@@ -451,6 +451,38 @@ fn argument(name: String) -> Opt {
 
 // ================================================================ 3. the program
 
+// When a program does something by itself.
+enum When {
+  // When it makes sense: colors on a terminal, questions when somebody can
+  // answer.
+  Auto = "auto"
+  Always = "always"
+  Never = "never"
+}
+
+// The shells whose Tab key completes a program.
+enum Shell {
+  Bash = "bash"
+  Zsh = "zsh"
+  Fish = "fish"
+}
+
+// How a program ends, for `exit_code`.
+enum Ending {
+  // A wrong command line.
+  WrongUsage = "usage"
+  // A question answered with no.
+  SaidNo = "no"
+  // A command that failed, by the kind of its failure.
+  IsNotFound = "NotFound"
+  IsInvalid = "Invalid"
+  IsUnauthorized = "Unauthorized"
+  IsForbidden = "Forbidden"
+  IsConflict = "Conflict"
+  IsUnavailable = "Unavailable"
+  HasFailed = "Failed"
+}
+
 /*
   A program: its commands and its settings. Every function gives a changed
   copy, so they chain, and `run` comes last.
@@ -467,7 +499,7 @@ type App {
   whole_tree: Bool = false
   in_order: Bool = true
   colors_of: Style = Style()
-  color: String = "auto"
+  color: When = Auto
   columns: Int = 0
   most_columns: Int = 100
   texts: Map[String, String] = {}
@@ -486,7 +518,7 @@ type App {
   is_ready: Bool = false
   longest: Int = 60
 
-  asks: String = "auto"
+  asks: When = Auto
   tries: Int = 3
   replies: List[String] = []
   yes_long: String = "yes"
@@ -632,8 +664,9 @@ type App {
     a
   }
 
-  // "auto" (only on a terminal, never with NO_COLOR), "always" or "never".
-  fn colors(self, when: String) -> App {
+  // cli.Auto (only on a terminal, never with NO_COLOR), cli.Always or
+  // cli.Never.
+  fn colors(self, when: When) -> App {
     var a = self
     a.color = when
     a
@@ -713,9 +746,9 @@ type App {
     a
   }
 
-  // Does it ask for what's missing? "auto" (when the input is a terminal),
-  // "always" (also from a file or a pipe) or "never".
-  fn ask(self, when: String) -> App {
+  // Does it ask for what's missing? cli.Auto (when the input is a terminal),
+  // cli.Always (also from a file or a pipe) or cli.Never.
+  fn ask(self, when: When) -> App {
     var a = self
     a.asks = when
     a
@@ -732,7 +765,7 @@ type App {
   fn answers(self, lines: List[String]) -> App {
     var a = self
     a.replies = lines
-    a.asks = "always"
+    a.asks = Always
     a
   }
 
@@ -751,16 +784,17 @@ type App {
     a
   }
 
-  // The exit code of a kind of failure: exit_code("NotFound", 4). "usage" is
-  // a wrong command line's (2), "no" that of a question answered with no (1).
-  fn exit_code(self, kind: String, code: Int) -> App {
+  // The exit code of a way to end: exit_code(cli.IsNotFound, 4).
+  // cli.WrongUsage is a wrong command line's (2), cli.SaidNo that of a
+  // question answered with no (1).
+  fn exit_code(self, how: Ending, code: Int) -> App {
     var a = self
-    if kind == "usage" {
+    if how == WrongUsage {
       a.wrong_code = code
-    } else if kind == "no" {
+    } else if how == SaidNo {
       a.no_code = code
     } else {
-      a.codes[kind] = code
+      a.codes[how.text()] = code
     }
     a
   }
@@ -879,8 +913,8 @@ type App {
     out
   }
 
-  // The script that makes "bash", "zsh" or "fish" complete the program.
-  fn completion(self, shell: String) -> String! {
+  // The script that makes the Tab key of a shell complete the program.
+  fn completion(self, shell: Shell) -> String {
     complete.script(self.name, shell)
   }
 
@@ -897,7 +931,7 @@ type App {
   }
 
   fn can_ask(self) -> Bool {
-    self.asks == "always" or (self.asks == "auto" and term.can_answer())
+    self.asks == Always or (self.asks == Auto and term.can_answer())
   }
 
   // The commands right below `name`, hidden ones too.

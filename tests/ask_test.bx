@@ -80,7 +80,7 @@ fn test_does_not_ask_when_nobody_is_there() {
   let r = shop().test("orders move")
   assert_eq(r.code, 2)
   assert(r.errors.starts_with("error: <id>, --shop <shop>, --code <number> are missing\n"), r.errors)
-  assert_eq(shop().answers(["17"]).ask("never").test("orders move").code, 2)
+  assert_eq(shop().answers(["17"]).ask(cli.Never).test("orders move").code, 2)
 }
 
 fn test_does_not_ask_when_the_line_is_wrong() {
@@ -123,7 +123,7 @@ fn test_anything_but_yes_is_no() {
     assert_eq(r.output, "")
     assert(r.errors.ends_with("stopped: nothing was done\n"), r.errors)
   }
-  assert_eq(shop().exit_code("no", 7).answers(["n"]).test("orders drop 1").code, 7)
+  assert_eq(shop().exit_code(cli.SaidNo, 7).answers(["n"]).test("orders drop 1").code, 7)
 }
 
 fn test_yes_answers_it() {

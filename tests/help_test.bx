@@ -235,30 +235,30 @@ fn test_your_own_usage_line() {
 
 fn test_colors() {
   let esc = String.from_bytes([27]) ?? ""
-  let h = shop().colors("always").test("orders list -h").output
+  let h = shop().colors(cli.Always).test("orders list -h").output
   assert(h.contains("{esc}[33mUsage:{esc}[0m shop orders list"), h)
   assert(h.contains("{esc}[32m-c, --city{esc}[0m{esc}[36m <city>{esc}[0m"), h)
   assert(h.contains("this city {esc}[2m[default: Montreal]{esc}[0m\n"), h)
   assert(h.contains("{esc}[2m[variable: SHOP_CITY] [also: --town, -t]{esc}[0m"), h)
-  let e = shop().colors("always").test("nothing").errors
+  let e = shop().colors(cli.Always).test("nothing").errors
   assert(e.starts_with("{esc}[1;31merror:{esc}[0m there's no command"), e)
 }
 
 fn test_when_there_are_colors() {
   let quiet: Map[String, String] = {"NO_COLOR": "", "TERM": "xterm", "FORCE_COLOR": "", "CLICOLOR_FORCE": ""}
-  assert_eq(term.wants_color("auto", quiet, term.OUT), false)
-  assert_eq(term.wants_color("always", {"NO_COLOR": "1"}, term.OUT), true)
-  assert_eq(term.wants_color("never", {"FORCE_COLOR": "1"}, term.OUT), false)
+  assert_eq(term.wants_color(cli.Auto, quiet, term.OUT), false)
+  assert_eq(term.wants_color(cli.Always, {"NO_COLOR": "1"}, term.OUT), true)
+  assert_eq(term.wants_color(cli.Never, {"FORCE_COLOR": "1"}, term.OUT), false)
   var vars = quiet
   vars["FORCE_COLOR"] = "1"
-  assert_eq(term.wants_color("auto", vars, term.ERR), true)
+  assert_eq(term.wants_color(cli.Auto, vars, term.ERR), true)
   vars["TERM"] = "dumb"
-  assert_eq(term.wants_color("auto", vars, term.OUT), false)
+  assert_eq(term.wants_color(cli.Auto, vars, term.OUT), false)
   vars["TERM"] = "xterm"
   vars["NO_COLOR"] = "1"
-  assert_eq(term.wants_color("auto", vars, term.OUT), false)
+  assert_eq(term.wants_color(cli.Auto, vars, term.OUT), false)
   let id = term.start_capture()
-  assert_eq(term.wants_color("auto", quiet, term.OUT), false)
+  assert_eq(term.wants_color(cli.Auto, quiet, term.OUT), false)
   term.end_capture()
   assert_eq(term.captured(id, term.OUT), "")
 }

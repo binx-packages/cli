@@ -114,16 +114,13 @@ fn test_a_line_cut_into_words() {
   assert_eq(complete.split("'open"), ["open"])
 }
 
-fn test_scripts() -> ! {
+fn test_scripts() {
   let app = cli.app("my-shop").add(cli.command("go").run(fn(_v) {}))
-  assert(app.completion("bash").contains("complete -o nospace -F _my_shop my-shop"))
+  assert(app.completion(cli.Bash).contains("complete -o nospace -F _my_shop my-shop"))
   assert(app.test("completion zsh").output.starts_with("#compdef my-shop\n"))
-  assert(app.completion("fish").contains("complete -c my-shop -f"))
-  assert(cli.app("Shop2").completion("bash").contains("_Shop2()"))
-  let wrong = app.completion("cmd") catch e {
-    e.message
-  }
-  assert_eq(wrong, "there's no completion for \"cmd\": it's bash, zsh or fish")
+  assert(app.completion(cli.Fish).contains("complete -c my-shop -f"))
+  assert(cli.app("Shop2").completion(cli.Bash).contains("_Shop2()"))
+  assert_eq(app.test("completion cmd").code, 2)
 }
 
 // ================================================================ pages

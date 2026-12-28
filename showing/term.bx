@@ -4,7 +4,7 @@
   it into lines.
 */
 
-import cli.{Style}
+import cli.{Style, When}
 import env
 import io
 import math
@@ -127,13 +127,13 @@ private fn escape() -> String {
 
 /*
   Should this output have colors? `choice` is the program's setting. For
-  "auto": never with NO_COLOR (https://no-color.org) or TERM=dumb, always with
+  Auto: never with NO_COLOR (https://no-color.org) or TERM=dumb, always with
   FORCE_COLOR or CLICOLOR_FORCE (for a log that shows colors), else only on a
   terminal.
 */
-fn wants_color(choice: String, vars: Map[String, String], to: Int) -> Bool {
-  if choice != "auto" {
-    return choice == "always"
+fn wants_color(choice: When, vars: Map[String, String], to: Int) -> Bool {
+  if choice != cli.Auto {
+    return choice == cli.Always
   }
   if (variable(vars, "NO_COLOR") ?? "") != "" or (variable(vars, "TERM") ?? "") == "dumb" {
     return false

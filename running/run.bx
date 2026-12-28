@@ -138,12 +138,21 @@ private fn help_command(app: App) -> Cmd {
   })
 }
 
+// The shells as somebody types them: bash, zsh, fish.
+private fn shells() -> List[String] {
+  var out: List[String] = []
+  for s in cli.Shell.all() {
+    out.push(s.text())
+  }
+  out
+}
+
 private fn completion_command(app: App) -> Cmd {
   let name = app.completion_name
   cli.command(name)
     .about(say(app.texts, "Writes the script that completes commands with the Tab key", {}))
     .argument(
-      cli.argument("shell").one_of(["bash", "zsh", "fish"]).must().help(
+      cli.argument("shell").one_of(shells()).must().help(
         say(app.texts, "The shell to write it for", {}),
       ),
     )
@@ -151,8 +160,8 @@ private fn completion_command(app: App) -> Cmd {
     .example("echo 'eval \"$({app.name} {name} bash)\"' >> ~/.bashrc")
     .example("{app.name} {name} fish > ~/.config/fish/completions/{app.name}.fish")
     .run(fn(v) -> ! {
-    let text = complete.script(app.name, v.text("shell") ?? "")
-    term.write(term.OUT, text)
+    let shell = cli.Shell.from(v.text("shell") ?? "")
+    term.write(term.OUT, complete.script(app.name, shell))
   })
 }
 

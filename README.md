@@ -333,7 +333,7 @@ They name fields. A rule that names a field that isn't there is found by the pro
 
 ## Exit codes
 
-0 when all went well, 2 for a wrong command line. A command that fails ends with BinX's own codes: `NotFound` 66, `Invalid` 65, `Unauthorized` and `Forbidden` 77, `Conflict` 75, `Unavailable` 69, any other 1. A question answered with no is 1. `App.exit_code("NotFound", 4)` changes one; `"usage"` is the wrong command line's and `"no"` the question's.
+0 when all went well, 2 for a wrong command line. A command that fails ends with BinX's own codes: `NotFound` 66, `Invalid` 65, `Unauthorized` and `Forbidden` 77, `Conflict` 75, `Unavailable` 69, any other 1. A question answered with no is 1. `App.exit_code(cli.IsNotFound, 4)` changes one; `cli.WrongUsage` is the wrong command line's and `cli.SaidNo` the question's.
 
 ## Before and after
 
@@ -406,7 +406,7 @@ pong Laval pong Laval
 | `otherwise(fn(args) ...)` | gets a command the program doesn't know, to look for a plugin |
 | `header(text)`, `footer(text)` | above and below the program's help |
 | `show_all()`, `sorted()` | lists `orders list` beside `orders`; lists commands by name |
-| `colors("auto")` | `"auto"`, `"always"` or `"never"` |
+| `colors(cli.Auto)` | `cli.Auto`, `cli.Always` or `cli.Never` |
 | `style(cli.Style(heading: "1"))` | the colors, as terminal codes: `heading`, `name`, `value`, `note`, `error`, `warning`, `info` |
 | `width(n)`, `max_width(n)` | exactly this many columns; at most this many (100; 0 for no limit) |
 | `words(map)` | [other words](#other-languages) |
@@ -415,11 +415,11 @@ pong Laval pong Laval
 | `allow_abbreviations()` | `--li 5` for `--limit 5` and `ord` for `orders`, when only one fits |
 | `last_one_wins()` | an option typed twice isn't an error |
 | `guesses(n)` | how many letters may differ for "did you mean" (by the word's length; 0 for none) |
-| `ask(when)`, `ask_times(n)` | asks `"auto"`, `"always"` or `"never"`; how often in all (3) |
+| `ask(when)`, `ask_times(n)` | `cli.Auto` (when somebody can answer), `cli.Always` or `cli.Never`; how often in all (3) |
 | `yes_option("force", "f")` | another name for `--yes` |
 | `max_input(bytes)` | the most that `from_input` reads (10,000,000) |
 | `longest_quote(n)` | how much of a wrong word an error repeats (60 letters) |
-| `exit_code(kind, code)` | [exit codes](#exit-codes) |
+| `exit_code(cli.IsNotFound, code)` | [exit codes](#exit-codes) |
 | `dated("2026-12-27")` | the date on the man pages |
 | `completion_command(name)`, `without_help_command()` | another name for `completion` (`""` for none); no `help` command |
 

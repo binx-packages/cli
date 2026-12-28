@@ -331,7 +331,7 @@ fn failing(act: fn(cli.Values) -> !) -> cli.App {
   cli.app("x").main(cli.command("x").option(cli.option("city")).run(act))
 }
 
-fn test_exit_codes_of_failures() {
+fn test_exit_codes_of_failures() -> ! {
   let kinds = ["NotFound", "Invalid", "Unauthorized", "Forbidden", "Conflict", "Unavailable", "Failed"]
   let codes = [66, 65, 77, 77, 75, 69, 1]
   for i in 0..kinds.len() {
@@ -350,14 +350,15 @@ fn test_exit_codes_of_failures() {
     let r = app.test("")
     assert_eq(r.code, codes[i])
     assert_eq(r.errors, kind == "Invalid" ? "error: no\n  city: is empty\n" : "error: no\n")
-    assert_eq(app.exit_code(kind, 9).test("").code, 9)
+    let ending = cli.Ending.from(kind)
+    assert_eq(app.exit_code(ending, 9).test("").code, 9)
   }
 }
 
 fn test_exit_and_stop() {
   assert_eq(failing(fn(_v) => cli.exit(3)).test(""), cli.Ran(3, "", ""))
   assert_eq(failing(fn(_v) => cli.stop("the shop is closed", 4)).test(""), cli.Ran(4, "", "error: the shop is closed\n"))
-  assert_eq(failing(fn(_v) => cli.exit(3)).exit_code("usage", 64).test("--nope").code, 64)
+  assert_eq(failing(fn(_v) => cli.exit(3)).exit_code(cli.WrongUsage, 64).test("--nope").code, 64)
 }
 
 fn test_refusing_a_value() {
@@ -396,7 +397,7 @@ fn test_lines_go_to_their_output() {
 
 fn test_lines_have_the_colors_of_the_program() {
   let esc = String.from_bytes([27]) ?? ""
-  let r = speaker().colors("always").style(cli.Style(info: "34", error: "")).test("")
+  let r = speaker().colors(cli.Always).style(cli.Style(info: "34", error: "")).test("")
   assert_eq(r.output, "plain\n{esc}[34mgood{esc}[0m\n")
   assert_eq(r.errors, "{esc}[33mcareful{esc}[0m\nbad\n")
 }
