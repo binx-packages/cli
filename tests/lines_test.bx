@@ -9,7 +9,7 @@ import interop.box
 
 fn test_lines_compared_with_pflag_and_clap() -> ! {
   var n = 0
-  for line in fs.read("testdata/lines.txt").trim().split("\n") {
+  for line in fs.read("tests/data/lines.txt").trim().split("\n") {
     let parts = line.split("\t")
     assert_eq(box.answer(parts[0]), parts[1])
     n += 1

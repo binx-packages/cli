@@ -7,7 +7,7 @@ Makes command lines from a seed, gives them to three programs with the same
 options (lines.bx, go/ and rust/), and compares the values. When one refuses a
 line and another doesn't, the reason must be one of those below: they are the
 differences the README names. `--keep` writes the lines and this package's
-answers to testdata/lines.txt, which the ordinary tests read.
+answers to tests/data/lines.txt, which the ordinary tests read.
 """
 
 import json
@@ -153,7 +153,7 @@ def main():
             print(f"{name}: {n:7}  {why}")
 
     if "--keep" in sys.argv:
-        with open(os.path.join(ROOT, "testdata", "lines.txt"), "w") as f:
+        with open(os.path.join(ROOT, "tests/data", "lines.txt"), "w") as f:
             for words, o in zip(lines, ours):
                 f.write(json.dumps(words, ensure_ascii=False) + "\t" + json.dumps(o, ensure_ascii=False, separators=(",", ":")) + "\n")
     sys.exit(1 if bad else 0)

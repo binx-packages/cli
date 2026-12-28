@@ -6,7 +6,7 @@ This product is licensed under the Apache License, Version 2.0 (see LICENSE).
 No code was copied from another project. What it does was planned from the
 public documentation of cobra and pflag (https://github.com/spf13, Apache 2.0
 and BSD 3-Clause) and clap (https://github.com/clap-rs/clap, MIT or Apache
-2.0). The command lines in testdata/lines.txt were made by interop/compare.py.
+2.0). The command lines in tests/data/lines.txt were made by interop/compare.py.
 
 interop/go, interop/rust, bench/go and bench/rust, used only to compare with
 those packages and not part of this one, need github.com/spf13/pflag,
